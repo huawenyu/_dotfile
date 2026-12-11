@@ -908,6 +908,14 @@ local plugins = {
     end,
   },
   {
+    "ibhagwan/fzf-lua",
+    lazy = false,
+    enabled = false and cond({ "editor" }),
+    event = "VeryLazy",
+    -- enable `sk` support instead of the default `fzf`
+    opts = {'skim'}
+  },
+  {
     "epwalsh/obsidian.nvim",
     version = "*",
     lazy = false,

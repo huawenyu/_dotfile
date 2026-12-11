@@ -85,7 +85,7 @@ COMPLETION_WAITING_DOTS="true"
 #      ctrl-d, to delete selected matches.
 #plugins=(lighthouse history-search-multi-word zsh-directory-history history-substring-search zsh-completions zsh-autosuggestions)
 #plugins=(history-substring-search zsh-completions zsh-local fzf-marks)
-plugins=(history-substring-search zsh-completions zsh-local mini zsh-pet zsh-internal-compinit)
+plugins=(history-substring-search zsh-completions zsh-local mini zsh-internal-compinit)
 autoload -U compinit && compinit
 
 # Folder permission "Insecure completion-dependent directories detected" #6835
@@ -123,7 +123,8 @@ if [ -e "$HOME/.nix-profile/etc/profile.d/nix.sh" ]; then . "$HOME/.nix-profile/
 # opencode
 export PATH=/home/hyu/.opencode/bin:$PATH
 
-[ -f ~/.fzf.zsh ] && source ~/.fzf.zsh
+# Move to plugin zsh-local
+# [ -f ~/.fzf.zsh ] && source ~/.fzf.zsh
 
 export NVM_DIR="$HOME/.nvm"
 [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"  # This loads nvm
@@ -138,3 +139,5 @@ source "$HOME/.fos-exp-ai/bin/env.sh"
 # bun
 export BUN_INSTALL="$HOME/.bun"
 export PATH="$BUN_INSTALL/bin:$PATH"
+
+[ -f ~/.fzf.zsh ] && source ~/.fzf.zsh
