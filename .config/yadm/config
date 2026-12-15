@@ -1,2 +1,6 @@
 [yadm]
 	cipher = openssl
+[yadm "list"]
+	homedirs = .config,.gemini
+	exclude = ssl,vimrc,Win,Do,.gemini
+	include = .claude-share/

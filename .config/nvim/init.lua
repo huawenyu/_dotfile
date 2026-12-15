@@ -1053,6 +1053,11 @@ local plugins = {
       vim.g.tpipeline_autoembed = 0
       vim.opt.laststatus = 0
     end,
+    config = function()
+      -- Nvim 0.14 rejects tpipeline's control-character fillchar; use a
+      -- single-byte printable character because tpipeline scans bytes.
+      vim.g.tpipeline_fillchar = "~"
+    end,
   },
   {
     "huawenyu/vim-mark",
@@ -1136,6 +1141,25 @@ local plugins = {
     "folke/which-key.nvim",
     enabled = cond({ "editor" }) and (vim.g.vim_confi_option.help_keys == 1),
     event = "VeryLazy",
+    opts = {
+      preset = "modern",
+      delay = 700,
+      icons = {
+        mappings = false,
+        keys = {},
+      },
+    },
+    keys = {
+      {
+        ";?",
+        function()
+          require("which-key").show({
+            global = true,
+          })
+        end,
+        desc = "Show keymap help",
+      },
+    },
     config = function()
       vim.g.which_key_preferred_mappings = 1
       require("which-key").setup({
@@ -1574,12 +1598,27 @@ local plugins = {
     end,
   },
 
-  { 
+  {
     "nvim-treesitter/nvim-treesitter",
     enabled = cond({ "editor" }),
     build = ":TSUpdate",
     lazy = false,
     config = function()
+      require("nvim-treesitter").install({
+        opts = {
+          ensure_installed = {
+            "c", "c++",
+            "python",
+            "rust",
+            "lua",
+            "vim",
+            "vimdoc",
+            "markdown",
+            "markdown_inline",
+            "xml",
+          },
+        },
+      })
     end,
   },
   {
@@ -1597,6 +1636,41 @@ local plugins = {
     enabled = cond({ "basic", "log", "editor" }),
     dependencies = { "nvim-treesitter/nvim-treesitter" },
     event = "VeryLazy",
+  },
+  {
+    "windwp/nvim-ts-autotag",
+    enabled = false and cond({ "editor" }),
+    dependencies = { "nvim-treesitter/nvim-treesitter" },
+    event = "InsertEnter",
+    opts = {
+      enable_close = true,
+      enable_rename = true,
+      enable_close_on_slash = false,
+
+      per_filetype = {
+        markdown = {
+          enable_close = true,
+          enable_rename = true,
+        },
+      },
+    },
+  },
+  {
+    "alvan/vim-closetag",
+    enabled = cond({ "editor" }),
+    ft = {
+      "markdown",
+      "html",
+      "xhtml",
+      "phtml",
+      "xml",
+    },
+    init = function()
+      vim.g.closetag_filenames = "*.html,*.xhtml,*.phtml,*.xml,*.md,*.markdown"
+      vim.g.closetag_xhtml_filenames = "*.xhtml,*.jsx,*.xml"
+      vim.g.closetag_filetypes = "html,xhtml,phtml,xml,markdown"
+      vim.g.closetag_xhtml_filetypes = "xhtml,jsx,xml"
+    end,
   },
   {
     "neovim/nvim-lspconfig",
@@ -2267,6 +2341,11 @@ local plugins = {
 -- ============================================================
 -- Lazy.nvim Setup
 -- ============================================================
+
+-- Nvim 0.14 deprecates vim.F.if_nil; older plugins still call it.
+if vim.nonnil then
+  vim.F.if_nil = vim.nonnil
+end
 
 require("lazy").setup({
   spec = plugins,

@@ -41,6 +41,14 @@ YADM_ALT="alt"
 YADM_REPO="repo.git"
 YADM_ARCHIVE="archive"
 
+# the prefixes hidden from the untracked listing, matched like Python's
+# str.startswith against the work tree relative path; the rule of the work
+# tree root hides the directories and the dot entries
+YADM_LIST_EXCLUDE_DEFAULT="ssl,Win,Do"
+
+# the prefixes listed even when they are excluded; empty by default
+YADM_LIST_INCLUDE_DEFAULT=""
+
 HOOK_COMMAND=""
 FULL_COMMAND=""
 
@@ -134,6 +142,10 @@ function main() {
             YADM_WORK="$(qualify_path "$2" "work tree")"
             shift
           ;;
+          --) # end of options; pass remaining arguments through
+            YADM_ARGS+=("$@")
+            break
+          ;;
           *) # any unhandled arguments
             YADM_ARGS+=("$1")
           ;;
@@ -145,6 +157,10 @@ function main() {
     HOOK_COMMAND="$YADM_COMMAND"
     invoke_hook "pre"
     $YADM_COMMAND "${YADM_ARGS[@]}"
+    retval="$?"
+    # only "list" propagates its exit status, the other commands keep
+    # their previous behavior
+    [ "$YADM_COMMAND" = list ] || retval=0
   else
     # any other commands are simply passed through to git
     HOOK_COMMAND="$1"
@@ -928,13 +944,18 @@ function config() {
       echo "  ${supported_config}"
     done
     echo
+    # the configuration file, relative to the home directory, so that it
+    # stays the same on every machine
+    local config_file="${YADM_CONFIG/$HOME/\$HOME}"
     local msg
     read -r -d '' msg << EOF
 Please read the CONFIGURATION section in the man
 page for more details about configurations, and
 how to adjust them.
+
+cat $config_file
 EOF
-    printf '%s\n' "$msg"
+    printf '%s' "$msg"
   elif [ "$use_repo_config" -eq 1 ]; then
 
     require_repo
@@ -1218,8 +1239,46 @@ Commands:
   yadm init [-f]             - Initialize an empty repository
   yadm clone <url> [-f]      - Clone an existing repository
   yadm config <name> <value> - Configure a setting
-  yadm list [-a]             - List tracked files
-                               (cwd-relative; -a lists all)
+                               Machine-specific settings (local.*) live in the
+                               repository, e.g. "yadm config local.class work":
+                               local.class        Machine class, e.g. "wsl",
+                                                 "work", "work-host",
+                                                 "kvm-host"; picks the
+                                                 "##class.<name>" alternates
+                               local.arch         Machine architecture
+                               local.os           Machine operating system
+                               local.hostname     Machine host name
+                               local.user         Machine user name
+                               Other settings live in the configuration file:
+                               yadm.list.exclude   Prefixes hidden from the
+                                                 untracked listing; matched
+                                                 like Python's str.startswith
+                               yadm.list.homedirs  Directories behaving like the
+                                                 work tree root; default
+                                                 ".config,.gemini". Trailing
+                                                 slashes set what is listed:
+                                                 ".config"    non-dot files
+                                                 ".config/"   non-dot dirs
+                                                 ".config//"  all non-dot
+                                                 ".config///" everything
+                               yadm.list.include   Prefixes listed even when
+                                                 they are excluded
+  yadm list [-a] [<path>...] - List tracked or untracked files
+                               -a            All files, home shown as ~/
+                               --untrack     Untracked files, no ignored ones
+                               --untrack-all Untracked files, with ignored ones
+                               -z            NUL separated output
+                               --full-name   Paths relative to work tree root
+                               Tracked files come from the current directory,
+                               untracked files from managed directories only.
+                               Within the work tree, both are limited to the
+                               current directory unless -a is given. Managed
+                               directories are expanded recursively. A home
+                               directory lists its entries by rule: \$HOME
+                               shows non-dot files; trailing slashes in
+                               yadm.list.homedirs show more. With -a the
+                               paths start with ~/ (the full work tree path
+                               when that is not the home directory).
   yadm alt                   - Create links for alternates
   yadm bootstrap             - Execute \$HOME/.config/yadm/bootstrap
   yadm encrypt               - Encrypt files
@@ -1321,6 +1380,9 @@ yadm.git-program
 yadm.gpg-perms
 yadm.gpg-program
 yadm.gpg-recipient
+yadm.list.exclude
+yadm.list.homedirs
+yadm.list.include
 yadm.openssl-ciphername
 yadm.openssl-old
 yadm.openssl-program
@@ -1357,8 +1419,837 @@ function list() {
     cd_work "List" || return
   fi
 
-  # list tracked files
-  "$GIT_PROGRAM" ls-files
+  # "--untrack" and "--untrack-all" select the untracked listing modes;
+  # they are only recognized before "--", after it they are plain pathspecs
+  local mode=""
+  local rest=()
+  local terminator=0
+  local arg
+  for arg in "$@" ; do
+    if [ "$terminator" = 1 ] ; then
+      rest+=("$arg")
+      continue
+    fi
+    case "$arg" in
+      --) terminator=1; rest+=("$arg") ;;
+      --untrack) mode="untrack" ;;
+      --untrack-all) mode="untrack-all" ;;
+      *) rest+=("$arg") ;;
+    esac
+  done
+
+  if [ -z "$mode" ] ; then
+    if [ -n "$LIST_ALL" ] ; then
+      # list all tracked files, their paths start with "~/" like the home
+      # directory they are relative to
+      list_tracked_all "$@"
+      return
+    fi
+    # list tracked files; pass through pathspecs and ls-files options
+    "$GIT_PROGRAM" ls-files "$@"
+    return
+  fi
+
+  list_untracked "$mode" "${rest[@]}"
+
+}
+
+# The tracked listing of "-a": ls-files runs in the work tree root, its
+# paths are prefixed with the work tree, so they are full path names. The
+# formats which do not print plain paths are passed through unchanged.
+function list_tracked_all() {
+
+  local arg use_z=0 plain=1
+  for arg in "$@" ; do
+    [ "$arg" = "--" ] && break
+    case "$arg" in
+      -z) use_z=1 ;;
+      -t|-v|-s|--stage|--eol|--debug) plain=0 ;;
+    esac
+  done
+
+  # the prefix of the paths: "~/" for the home directory
+  LIST_WORK_TREE="$(list_work_tree)"
+  local prefix=""
+  [ "$plain" = 1 ] && prefix="$(list_all_prefix)"
+
+  local path status
+  if [ "$use_z" = 1 ] ; then
+    "$GIT_PROGRAM" ls-files "$@" |
+      while IFS= read -r -d '' path ; do
+        printf '%s\0' "$prefix$path"
+      done
+    status=${PIPESTATUS[0]}
+  else
+    "$GIT_PROGRAM" ls-files "$@" |
+      while IFS= read -r path ; do
+        printf '%s\n' "$prefix$path"
+      done
+    status=${PIPESTATUS[0]}
+  fi
+
+  return "$status"
+
+}
+
+# The prefix of the paths printed with "-a": the work tree written as "~/"
+# when it is the home directory, as its full path otherwise.
+function list_all_prefix() {
+
+  local work="$LIST_WORK_TREE"
+  local home="$HOME"
+
+  # normalize the trailing slashes before comparing
+  while [ "$work" != "/" ] && [ "${work%/}" != "$work" ] ; do
+    work="${work%/}"
+  done
+  while [ "$home" != "/" ] && [ "${home%/}" != "$home" ] ; do
+    home="${home%/}"
+  done
+
+  if [ "$work" = "$home" ] ; then
+    printf '~/'
+  else
+    printf '%s/' "$work"
+  fi
+
+  return 0
+
+}
+
+function list_untracked() {
+
+  local mode="$1"
+  shift
+
+  # in untracked mode only "-z", "--full-name", "--" and pathspecs are
+  # honored; any other option is rejected instead of silently changing the
+  # format of the output
+  local use_z=0
+  local full_name=0
+  local pathspecs=()
+  local terminator=0
+  local arg
+  for arg in "$@" ; do
+    if [ "$terminator" = 1 ] ; then
+      pathspecs+=("$arg")
+      continue
+    fi
+    case "$arg" in
+      --) terminator=1 ;;
+      -z) use_z=1 ;;
+      --full-name) full_name=1 ;;
+      -*) list_unsupported_option "$arg" ;;
+      *) pathspecs+=("$arg") ;;
+    esac
+  done
+
+  # the results are compared byte by byte, like git sorts them
+  local LC_ALL=C
+
+  # the root the git pathspecs are anchored at, the current directory is
+  # made relative to it
+  LIST_WORK_TREE="$(list_work_tree)"
+
+  # the current directory relative to the work tree root; an empty value
+  # means the work tree root or a directory outside of the work tree
+  local cwd_rel
+  cwd_rel="$(list_cwd_relative)"
+
+  # the directories holding tracked files, the home-like directories, and
+  # the scope they cover
+  list_managed_dirs
+  list_homedirs
+  list_exclude
+  list_include
+  list_scope "$cwd_rel" "${LIST_MANAGED_DIRS[@]}"
+
+  # an empty scope lists nothing; git must not be run without pathspecs,
+  # because that would scan the whole work tree
+  if [ "${#LIST_SCOPE_LEVELS[@]}" -eq 0 ] && [ "${#LIST_SCOPE_DIRS[@]}" -eq 0 ] ; then
+    return 0
+  fi
+
+  # the scope is passed to git, so unrelated parts of the work tree are not
+  # scanned; user supplied pathspecs restrict the result, they may not widen
+  # the scope, which is enforced by filtering the results below
+  local specs=()
+  local summary_specs=()
+  local level dir
+  if [ "${#pathspecs[@]}" -eq 0 ] ; then
+    for level in "${LIST_SCOPE_LEVELS[@]}" ; do
+      if [ -z "$level" ] ; then
+        specs+=(":(top,glob)*")
+        summary_specs+=(":(top)*")
+      else
+        specs+=(":(top,glob)$level/*")
+        summary_specs+=(":(top)$level/*")
+      fi
+    done
+    for dir in "${LIST_SCOPE_DIRS[@]}" ; do
+      specs+=(":(top,literal)$dir")
+    done
+  else
+    specs+=("${pathspecs[@]}")
+  fi
+
+  # never list the contents of yadm's own repository
+  local exclusion
+  exclusion="$(list_repo_exclusion)"
+  [ -n "$exclusion" ] && specs+=("$exclusion")
+
+  local git_args=("-z" "--full-name" "--others")
+  [ "$mode" = "untrack" ] && git_args+=("--exclude-standard")
+
+  # the directories of a level which hold no tracked file are listed by
+  # their name only; git reports them collapsed into a single entry
+  local -a sums=()
+  local entry parent
+  if [ "${#summary_specs[@]}" -gt 0 ] ; then
+    local -a summary_specs2=("${summary_specs[@]}")
+    # the expanded directories are listed by their files, the levels below
+    # an expanded level are not expanded at all
+    for dir in "${LIST_SCOPE_DIRS[@]}" ; do
+      summary_specs2+=(":(top,exclude,literal)$dir")
+    done
+    for dir in "${LIST_SHADOW_DIRS[@]}" ; do
+      summary_specs2+=(":(top,exclude,literal)$dir")
+    done
+    [ -n "$exclusion" ] && summary_specs2+=("$exclusion")
+    while IFS= read -r -d '' entry ; do
+      # git reports the collapsed directories with a trailing slash, the
+      # files are listed by the query above
+      case "$entry" in
+        */) ;;
+        *) continue ;;
+      esac
+      entry="${entry%/}"
+      case "$entry" in
+        */*) parent="${entry%/*}" ;;
+        *) parent="" ;;
+      esac
+      for level in "${LIST_SCOPE_LEVELS[@]}" ; do
+        [ "$parent" = "$level" ] && sums+=("$entry/")
+      done
+    done < <("$GIT_PROGRAM" ls-files "${git_args[@]}" --directory -- "${summary_specs2[@]}")
+  fi
+
+  # the levels which are not expanded are listed by their name only; they
+  # hold tracked files, so git does not collapse them
+  local -a merged=()
+  local s
+  if [ "${#pathspecs[@]}" -eq 0 ] ; then
+    for dir in "${LIST_SUMMARY_DIRS[@]}" ; do
+      merged=()
+      local inserted=0
+      for s in "${sums[@]}" ; do
+        if [ "$inserted" = 0 ] && [[ "$dir/" < "$s" ]] ; then
+          merged+=("$dir/")
+          inserted=1
+        fi
+        merged+=("$s")
+      done
+      [ "$inserted" = 0 ] && merged+=("$dir/")
+      sums=("${merged[@]}")
+    done
+  fi
+
+  # the results are relative to the work tree root, they are converted to
+  # the current directory unless the full name was requested; "-a" prints
+  # the full path names, with the work tree written as "~/" when it is the
+  # home directory
+  LIST_PREFIX=""
+  LIST_ALL_PREFIX=""
+  if [ -n "$LIST_ALL" ] ; then
+    LIST_ALL_PREFIX="$(list_all_prefix)"
+  elif [ "$full_name" = 0 ] && [ -n "$cwd_rel" ] ; then
+    LIST_PREFIX="${cwd_rel}/"
+  fi
+  LIST_USE_Z="$use_z"
+
+  local path keep j=0
+  local git_status=0
+  "$GIT_PROGRAM" ls-files "${git_args[@]}" -- "${specs[@]}" |
+    {
+      while IFS= read -r -d '' path ; do
+        # the files outside of the scope are not listed
+        keep=0
+        case "$path" in
+          */*) parent="${path%/*}" ;;
+          *) parent="" ;;
+        esac
+        for level in "${LIST_SCOPE_LEVELS[@]}" ; do
+          [ "$parent" = "$level" ] && keep=1
+        done
+        if [ "$keep" = 0 ] ; then
+          for dir in "${LIST_SCOPE_DIRS[@]}" ; do
+            if [ "$path" = "$dir" ] || [ "${path#"$dir/"}" != "$path" ] ; then
+              keep=1
+              break
+            fi
+          done
+        fi
+        [ "$keep" = 1 ] || continue
+        # the summaries which come before this file
+        while [ "$j" -lt "${#sums[@]}" ] ; do
+          [[ "${sums[$j]}" < "$path" ]] || break
+          list_print "${sums[$j]}"
+          j=$((j + 1))
+        done
+        list_print "$path"
+      done
+      # the summaries which come after the last file
+      while [ "$j" -lt "${#sums[@]}" ] ; do
+        list_print "${sums[$j]}"
+        j=$((j + 1))
+      done
+    }
+  git_status=${PIPESTATUS[0]}
+
+  # the settings of the listing are shown at the end; only the keys and the
+  # file holding them are shown, not their values
+  if [ "$git_status" = 0 ] ; then
+    list_show_config "$use_z"
+  fi
+
+  return "$git_status"
+
+}
+
+# Show how to read the settings of the listing: one command per setting, and
+# the file holding them. The values are not shown.
+function list_show_config() {
+
+  # the NUL separated output must stay a pure list of paths
+  [ "$1" = 1 ] && return 0
+
+  local key name config_file
+  config_file="${YADM_CONFIG/$HOME/\$HOME}"
+
+  # the command reading a setting is named after the installation; the
+  # "yadme" wrapper execs yadm with "--yadm-dir", so "$0" is always yadm
+  name="${YADM_DIR%/}"
+  name="${name##*/}"
+  [ "$name" = "me-yadm" ] && name="yadme"
+
+  echo
+  # the list is separated by newlines; the "echo" override above left IFS
+  # holding a single space, so it is set explicitly here
+  local IFS=$'\n'
+  for key in $(introspect_configs) ; do
+    case "$key" in
+      yadm.list.*) printf '  %s config %s\n' "$name" "$key" ;;
+    esac
+  done
+  printf '  Related config: %s\n' "$config_file"
+
+  return 0
+
+}
+
+# Print one result of the listing. The results are relative to the work tree
+# root, they are made relative to the current directory unless the full name
+# was requested; with "-a" they start with "~/", the work tree written as
+# the home directory.
+function list_print() {
+
+  local value="$1"
+  local prefix included=0 excluded=0
+
+  # the included paths have priority over the excluded ones
+  for prefix in "${LIST_INCLUDE[@]}" ; do
+    if [[ "$value" == "$prefix"* ]] ; then
+      included=1
+      break
+    fi
+  done
+
+  if [ "$included" = 0 ] ; then
+    # the entries hidden by the rule of the level they belong to
+    if list_rule_hides "$value" ; then
+      return 0
+    fi
+    # the excluded prefixes are matched like Python's str.startswith against
+    # the work tree relative path
+    for prefix in "${LIST_EXCLUDE[@]}" ; do
+      if [[ "$value" == "$prefix"* ]] ; then
+        excluded=1
+        break
+      fi
+    done
+  fi
+
+  [ "$excluded" = 1 ] && return 0
+
+  if [ -n "$LIST_ALL_PREFIX" ] ; then
+    value="$LIST_ALL_PREFIX$value"
+  elif [ -n "$LIST_PREFIX" ] ; then
+    case "$value" in
+      "$LIST_PREFIX"*) value="${value#$LIST_PREFIX}" ;;
+    esac
+  fi
+  if [ "$LIST_USE_Z" = 1 ] ; then
+    printf '%s\0' "$value"
+  else
+    printf '%s\n' "$value"
+  fi
+
+}
+
+# Is the path hidden by the rule of the level it belongs to? A level lists
+# its entries by type: a path is classified by its top-level entry below the
+# innermost level in scope holding it, and a hidden directory type hides the
+# contents of the directory as well. Home-like directories are always listed;
+# when no level is in scope - the current directory is deeper than its level -
+# no rule applies.
+function list_rule_hides() {
+
+  local value="$1"
+  local level best="" best_len=0 found=0
+  local rest top rule is_dir=0 is_dot=0
+
+  [ "${#LIST_SCOPE_LEVELS[@]}" -eq 0 ] && return 1
+
+  # the innermost level in scope holding the value; the work tree root is the
+  # level "" and holds every value. The line of a level itself belongs to the
+  # level above it, so a value equal to a level is not below that level.
+  for level in "${LIST_SCOPE_LEVELS[@]}" ; do
+    if [ -z "$level" ] ; then
+      best=""
+      best_len=0
+      found=1
+    elif [ -n "${value#"$level/"}" ] && [ "${value#"$level/"}" != "$value" ] && [ "${#level}" -gt "$best_len" ] ; then
+      best="$level"
+      best_len="${#level}"
+      found=1
+    fi
+  done
+  [ "$found" = 1 ] || return 1
+
+  if [ -z "$best" ] ; then
+    rest="$value"
+  else
+    rest="${value#"$best/"}"
+  fi
+  top="${rest%%/*}"
+
+  # a home-like directory is always listed
+  list_is_level "$top" && return 1
+
+  # a path below its top-level entry, or ending with a slash, is a directory
+  [ "$rest" != "$top" ] && is_dir=1
+  case "$top" in
+    .*) is_dot=1 ;;
+  esac
+
+  rule="$(list_level_rule "$best")"
+  case "$rule" in
+    1) return 1 ;;
+    2) [ "$is_dot" = 0 ] && return 1 ;;
+    3) if [ "$is_dot" = 0 ] && [ "$is_dir" = 1 ] ; then return 1 ; fi ;;
+    *) if [ "$is_dot" = 0 ] && [ "$is_dir" = 0 ] ; then return 1 ; fi ;;
+  esac
+
+  return 0
+
+}
+
+# The rule of a level. The work tree root always uses rule 4, a home-like
+# directory the rule selected by the trailing slashes of its value.
+function list_level_rule() {
+
+  [ -z "$1" ] && { printf '%s\n' 4; return 0; }
+
+  local i
+  for i in "${!LIST_HOMEDIRS[@]}" ; do
+    if [ "${LIST_HOMEDIRS[$i]}" = "$1" ] ; then
+      printf '%s\n' "${LIST_HOMEDIR_RULES[$i]}"
+      return 0
+    fi
+  done
+
+  printf '%s\n' 4
+
+}
+
+function list_unsupported_option() {
+
+  echo_e "ERROR: unsupported option for 'yadm list --untrack': $1" >&2
+  echo_e "Only '-z', '--full-name' and pathspecs are supported." >&2
+  exit_with_hook 129
+
+}
+
+# Determine the root the git pathspecs are anchored at. This is the work tree
+# of the repository; it can differ from $YADM_WORK when "-w" was given.
+function list_work_tree() {
+
+  local work
+  work="$("$GIT_PROGRAM" config core.worktree 2>/dev/null)"
+  if [ -n "$work" ] ; then
+    work="$(unix_path "$work")"
+  fi
+  if [ -z "$work" ] || [ ! -d "$work" ] ; then
+    work="$YADM_WORK"
+  fi
+  echo "$work"
+
+}
+
+# Determine the current directory relative to the work tree root. An empty
+# value is returned when the current directory is the work tree root itself,
+# or when it is located outside of the work tree.
+function list_cwd_relative() {
+
+  local work cwd prefix
+  work="$(cd "$LIST_WORK_TREE" 2>/dev/null && pwd -P)"
+  [ -z "$work" ] && work="$LIST_WORK_TREE"
+  cwd="$(pwd -P)"
+
+  prefix="$work"
+  [ "$prefix" != "/" ] && prefix="${prefix}/"
+
+  if [ "$cwd" = "$work" ] ; then
+    echo ""
+  elif [ "${cwd#"$prefix"}" != "$cwd" ] ; then
+    echo "${cwd#"$prefix"}"
+  else
+    echo ""
+  fi
+
+}
+
+# Collect the directories holding tracked files. Such a directory is
+# "managed". LIST_MANAGED_DIRS receives the work tree relative directories.
+# The index is read NUL delimited, so paths holding quotes or control
+# characters are handled correctly.
+function list_managed_dirs() {
+
+  local file dir known d
+  LIST_MANAGED_DIRS=()
+
+  while IFS= read -r -d '' file ; do
+    [ -z "$file" ] && continue
+    case "$file" in
+      */*) dir="${file%/*}" ;;
+      *) dir="" ;;
+    esac
+    [ -z "$dir" ] && continue
+    known=0
+    for d in "${LIST_MANAGED_DIRS[@]}" ; do
+      if [ "$d" = "$dir" ] ; then
+        known=1
+        break
+      fi
+    done
+    if [ "$known" = 0 ] ; then
+      LIST_MANAGED_DIRS+=("$dir")
+    fi
+  done < <("$GIT_PROGRAM" -C "$LIST_WORK_TREE" -c core.quotePath=false ls-files -z --full-name)
+
+  return 0
+
+}
+
+# The directories which behave like the work tree root: their untracked
+# sub-directories are listed by name only, instead of being expanded. The
+# work tree root always behaves that way, the other directories are
+# configured with "yadm.list.homedirs". The trailing slashes of a value select
+# the rule of the directory: none is rule 4, one is rule 3, two are rule 2
+# and three or more are rule 1.
+function list_homedirs() {
+
+  local value dir slashes rule
+  LIST_HOMEDIRS=()
+  LIST_HOMEDIR_RULES=()
+
+  value=""
+  # the configuration is only read when it exists, reading it must not
+  # create the configuration directory
+  if [ -f "$YADM_CONFIG" ] ; then
+    value="$(config --get yadm.list.homedirs 2>/dev/null)"
+  fi
+  [ -z "$value" ] && value=".config,.gemini"
+
+  while IFS= read -r dir ; do
+    dir="${dir#/}"
+    slashes=0
+    while [ "$dir" != "${dir%/}" ] ; do
+      dir="${dir%/}"
+      slashes=$((slashes + 1))
+    done
+    [ -z "$dir" ] && continue
+    [ -d "$LIST_WORK_TREE/$dir" ] || continue
+    rule=4
+    [ "$slashes" -ge 1 ] && rule=3
+    [ "$slashes" -ge 2 ] && rule=2
+    [ "$slashes" -ge 3 ] && rule=1
+    LIST_HOMEDIRS+=("$dir")
+    LIST_HOMEDIR_RULES+=("$rule")
+  done < <(list_split "$value")
+
+  return 0
+
+}
+
+# Split a comma separated value into its elements, one per line. The spaces
+# around an element are removed.
+function list_split() {
+
+  local value="$1"
+  local item
+
+  while [ -n "$value" ] ; do
+    item="${value%%,*}"
+    if [ "$item" = "$value" ] ; then
+      value=""
+    else
+      value="${value#*,}"
+    fi
+    while [ "$item" != "${item# }" ] ; do
+      item="${item# }"
+    done
+    while [ "$item" != "${item% }" ] ; do
+      item="${item% }"
+    done
+    printf '%s\n' "$item"
+  done
+
+  return 0
+
+}
+
+# The prefixes of the paths which are not listed. They are matched like
+# Python's str.startswith against the work tree relative path. The setting
+# is a comma separated list, an unset setting uses the default.
+function list_exclude() {
+
+  local prefix
+  LIST_EXCLUDE=()
+
+  while IFS= read -r prefix ; do
+    LIST_EXCLUDE+=("$prefix")
+  done < <(list_filter yadm.list.exclude "$YADM_LIST_EXCLUDE_DEFAULT")
+
+  return 0
+
+}
+
+# The prefixes of the paths which are listed even when they are excluded.
+# They have priority over the excluded paths.
+function list_include() {
+
+  local prefix
+  LIST_INCLUDE=()
+
+  while IFS= read -r prefix ; do
+    LIST_INCLUDE+=("$prefix")
+  done < <(list_filter yadm.list.include "$YADM_LIST_INCLUDE_DEFAULT")
+
+  return 0
+
+}
+
+# Print the prefixes of a setting, one per line. An unset setting uses the
+# given default, an empty value is kept - it is a valid choice.
+function list_filter() {
+
+  local setting="$1"
+  local fallback="$2"
+  local value status prefix
+
+  value="$fallback"
+  # the configuration is only read when it exists, reading it must not
+  # create the configuration directory
+  if [ -f "$YADM_CONFIG" ] ; then
+    value="$(config --get "$setting" 2>/dev/null)"
+    status=$?
+    [ "$status" = 0 ] || value="$fallback"
+  fi
+
+  while IFS= read -r prefix ; do
+    # a leading slash is not part of the work tree relative path
+    while [ "$prefix" != "${prefix#/}" ] ; do
+      prefix="${prefix#/}"
+    done
+    [ -z "$prefix" ] && continue
+    printf '%s\n' "$prefix"
+  done < <(list_split "$value")
+
+  return 0
+
+}
+
+# Is the directory one of the home-like directories?
+function list_is_level() {
+
+  local dir
+  for dir in "${LIST_HOMEDIRS[@]}" ; do
+    [ "$dir" = "$1" ] && return 0
+  done
+  return 1
+
+}
+
+# Is the first directory below the second one? The second one may be the
+# work tree root.
+function list_under() {
+
+  [ "$1" = "$2" ] && return 1
+  [ -z "$2" ] && return 0
+  [ "${1#"$2/"}" != "$1" ]
+
+}
+
+# Compute the effective scope of the listing.
+#
+# A "level" is a directory behaving like the work tree root: its untracked
+# sub-directories are listed by name only. A non-root managed directory covers
+# its whole subtree. Without "-a" the scope is restricted to the subtree of
+# the current directory.
+#
+# LIST_SCOPE_LEVELS holds the levels which are listed, LIST_SCOPE_DIRS the
+# managed directories which are expanded, LIST_SUMMARY_DIRS the directories
+# listed as a single line, and LIST_SHADOW_DIRS the directories whose
+# contents are not expanded.
+function list_scope() {
+
+  local cwd_rel="$1"
+  shift
+  local managed_dirs=("$@")
+
+  local dir level active="" active_len=0 narrowed=""
+  local inside expanded
+
+  LIST_SCOPE_LEVELS=()
+  LIST_SCOPE_DIRS=()
+  LIST_SUMMARY_DIRS=()
+  LIST_SHADOW_DIRS=()
+
+  # the current directory inside a managed directory limits the listing to
+  # that subtree
+  for dir in "${managed_dirs[@]}" ; do
+    list_is_level "$dir" && continue
+    if [ "$cwd_rel" = "$dir" ] || [ "${cwd_rel#"$dir/"}" != "$cwd_rel" ] ; then
+      narrowed="$dir"
+      break
+    fi
+  done
+
+  if [ -n "$narrowed" ] ; then
+    LIST_SCOPE_DIRS=("$cwd_rel")
+    return
+  fi
+
+  # the innermost level holding the current directory
+  for level in "${LIST_HOMEDIRS[@]}" ; do
+    if [ "$cwd_rel" = "$level" ] || [ "${cwd_rel#"$level/"}" != "$cwd_rel" ] ; then
+      if [ "${#level}" -gt "$active_len" ] ; then
+        active="$level"
+        active_len="${#level}"
+      fi
+    fi
+  done
+
+  if [ -n "$LIST_ALL" ] ; then
+    # every level is listed
+    LIST_SCOPE_LEVELS=("")
+    for level in "${LIST_HOMEDIRS[@]}" ; do
+      LIST_SCOPE_LEVELS+=("$level")
+    done
+  elif [ "$cwd_rel" != "$active" ] ; then
+    # the current directory is deeper than its level; only the managed
+    # directories at or below it are in scope
+    for dir in "${managed_dirs[@]}" ; do
+      if [ "$dir" = "$cwd_rel" ] || [ "${dir#"$cwd_rel/"}" != "$dir" ] ; then
+        LIST_SCOPE_DIRS+=("$dir")
+      fi
+    done
+    return
+  else
+    LIST_SCOPE_LEVELS=("$active")
+  fi
+
+  # the levels below an active level are listed as a single line, their
+  # contents are not expanded; the active levels are expanded themselves
+  for level in "${LIST_HOMEDIRS[@]}" ; do
+    expanded=0
+    for l in "${LIST_SCOPE_LEVELS[@]}" ; do
+      [ "$level" = "$l" ] && expanded=1
+    done
+    [ "$expanded" = 1 ] && continue
+    for l in "${LIST_SCOPE_LEVELS[@]}" ; do
+      if list_under "$level" "$l" ; then
+        LIST_SHADOW_DIRS+=("$level")
+        LIST_SUMMARY_DIRS+=("$level")
+      fi
+    done
+  done
+
+  # the managed directories are expanded, unless they are below a level
+  # which is not expanded
+  for dir in "${managed_dirs[@]}" ; do
+    # a home-like directory keeps its own rule, it is not expanded as a
+    # managed directory
+    list_is_level "$dir" && continue
+    inside=0
+    for l in "${LIST_SCOPE_LEVELS[@]}" ; do
+      list_under "$dir" "$l" && inside=1
+    done
+    [ "$inside" = 1 ] || continue
+    for s in "${LIST_SHADOW_DIRS[@]}" ; do
+      [ "$dir" = "$s" ] && inside=0
+      list_under "$dir" "$s" && inside=0
+    done
+    [ "$inside" = 1 ] && LIST_SCOPE_DIRS+=("$dir")
+  done
+
+  return 0
+
+}
+
+# Build the pathspec excluding yadm's own repository from the listing. The
+# repository is excluded by a work tree relative path; paths outside of the
+# work tree, equal to it, or holding ".." components are skipped.
+function list_repo_exclusion() {
+
+  local repo="$YADM_REPO"
+  local work="$LIST_WORK_TREE"
+  local rel=""
+
+  # normalize trailing slashes
+  while [ "$repo" != "/" ] && [ "${repo%/}" != "$repo" ] ; do
+    repo="${repo%/}"
+  done
+  while [ "$work" != "/" ] && [ "${work%/}" != "$work" ] ; do
+    work="${work%/}"
+  done
+
+  [ -z "$repo" ] && return 0
+  [ -z "$work" ] && return 0
+
+  # the repository is the work tree itself, it holds no files to exclude
+  if [ "$repo" = "$work" ] ; then
+    return 0
+  fi
+
+  if [ "$work" = "/" ] ; then
+    rel="${repo#/}"
+  elif [ "${repo#"$work/"}" != "$repo" ] ; then
+    rel="${repo#"$work/"}"
+  else
+    return 0
+  fi
+
+  # an empty path would exclude everything
+  [ -z "$rel" ] && return 0
+
+  # skip paths holding ".." components
+  case "/$rel/" in
+    */../*) return 0 ;;
+  esac
+
+  printf '%s\n' ":(top,exclude,literal)$rel"
 
 }
 
@@ -1633,6 +2524,10 @@ function process_global_args() {
         YADM_OVERRIDE_BOOTSTRAP="$(qualify_path "$2" "bootstrap")"
         shift
       ;;
+      --) # end of options; the remaining arguments are kept intact
+        MAIN_ARGS+=("$@")
+        break
+      ;;
       *) # main arguments are kept intact
         MAIN_ARGS+=("$1")
       ;;
@@ -1793,6 +2688,40 @@ function configure_paths() {
   else
     YADM_BASE="$YADM_WORK"
   fi
+
+  # make the defaults of the configurations visible in the configuration file
+  config_defaults
+
+}
+
+# Write the default value of a configuration to the configuration file, so
+# that it can be seen and changed. An existing value is never overwritten,
+# and a configuration file is never created for it.
+function config_defaults() {
+
+  [ -f "$YADM_CONFIG" ] || return 0
+
+  local value config_list
+  value="$(config --get yadm.list.homedirs 2>/dev/null)"
+  if [ -z "$value" ] ; then
+    debug "Writing the default of yadm.list.homedirs to $YADM_CONFIG"
+    config yadm.list.homedirs ".config,.gemini" >/dev/null 2>&1
+  fi
+
+  # an empty value of yadm.list.exclude is a valid choice, it disables the
+  # configurable prefix filtering, not the rules of the levels; only an
+  # absent setting gets the default
+  config_list="$(config --list 2>/dev/null)"
+  if ! printf '%s' "$config_list" | grep -q '^yadm\.list\.exclude=' ; then
+    debug "Writing the default of yadm.list.exclude to $YADM_CONFIG"
+    config yadm.list.exclude "$YADM_LIST_EXCLUDE_DEFAULT" >/dev/null 2>&1
+  fi
+  if ! printf '%s' "$config_list" | grep -q '^yadm\.list\.include=' ; then
+    debug "Writing the default of yadm.list.include to $YADM_CONFIG"
+    config yadm.list.include "$YADM_LIST_INCLUDE_DEFAULT" >/dev/null 2>&1
+  fi
+
+  return 0
 
 }
 
