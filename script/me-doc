@@ -87,7 +87,7 @@ executable named `me-<cmd>` on `PATH`, then in the dispatcher's own
 directory (`$DIR`). No arguments means `help`.
 
 Everything below describes the tree as it is on this machine, not a
-generic scaffold. For the generic guide, see the `me-subcmd` skill.
+generic scaffold. For the generic guide, see the `me-tool-subcmd` skill.
 
 ## Layouts
 
@@ -344,7 +344,7 @@ Two gotchas recorded from real failures:
 | `~/dotwiki/config/trace.d/` | trace targets (`wad`, `wad-64`, `dns`, …), one dir each with `conf.ini` |
 | `~/dotwiki/_removed/` | retired leaves, kept out of `PATH` so no dispatcher lists them |
 | `~/script/me_readme.md` | deploy notes: PATH, completions, the decision table |
-| `~/.claude-share/skills/me-subcmd/` | the generic scaffolding guide and templates |
+| `~/.claude-share/skills/me-tool-subcmd/` | the generic scaffolding guide and templates |
 
 ### Every file, by dispatcher
 
@@ -385,7 +385,7 @@ Retired, kept in `~/dotwiki/_removed/` (not on `PATH`): `me-config`,
 Which answers what:
 
 - **`me doc`** — this machine's actual tree. Read it first.
-- **the `me-subcmd` skill** — the generic guide: layouts, templates,
+- **the `me-tool-subcmd` skill** — the generic guide: layouts, templates,
   refactoring from `cmd/` to flat.
 - **`me_readme.md`** — install and deploy steps.
 EOF
