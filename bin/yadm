@@ -1419,8 +1419,8 @@ function submodule_commit() {
   fi
 
   local -a args=("$@")
-  local recursive=1 has_message=0
-  local i=0 arg value cluster k char
+  local recursive=1 has_message=0 quiet=0
+  local i=0 arg value cluster k char status
   while [ "$i" -lt "${#args[@]}" ]; do
     arg="${args[$i]}"
     case "$arg" in
@@ -1431,6 +1431,9 @@ function submodule_commit() {
       -m|--message|-F|--file)
         has_message=1
         i=$((i + 1))
+        ;;
+      -q|--quiet)
+        quiet=1
         ;;
       -c|-C|--author|--date|-t|--template|--fixup|--squash|--reuse-message)
         i=$((i + 1))
@@ -1450,6 +1453,9 @@ function submodule_commit() {
         for ((k=0; k<${#cluster}; k++)); do
           char="${cluster:$k:1}"
           case "$char" in
+            q)
+              quiet=1
+              ;;
             m|F)
               has_message=1
               [ "$k" -eq $((${#cluster} - 1)) ] && i=$((i + 1))
@@ -1518,18 +1524,27 @@ function submodule_commit() {
     reversed+=("${submodules[$j]}")
   done
 
-  local sm_dir
+  local sm_dir committed_submodule=0
   for path in "${reversed[@]}"; do
     sm_dir="$YADM_WORK/$path"
     [ -d "$sm_dir" ] || continue
     if ! (unset GIT_DIR GIT_WORK_TREE; "$GIT_PROGRAM" -C "$sm_dir" diff --quiet) ||
        ! (unset GIT_DIR GIT_WORK_TREE; "$GIT_PROGRAM" -C "$sm_dir" diff --cached --quiet); then
       debug "Committing submodule $path"
-      if ! (unset GIT_DIR GIT_WORK_TREE; "$GIT_PROGRAM" -C "$sm_dir" commit -a "${submodule_args[@]}"); then
+      if [ "$quiet" = 1 ]; then
+        (unset GIT_DIR GIT_WORK_TREE; "$GIT_PROGRAM" -C "$sm_dir" commit -a "${submodule_args[@]}")
+        status="$?"
+      else
+        printf 'Submodule %s:\n' "$path"
+        (unset GIT_DIR GIT_WORK_TREE; "$GIT_PROGRAM" -C "$sm_dir" commit -a "${submodule_args[@]}") 2>&1 | sed 's/^./  &/'
+        status=${PIPESTATUS[0]}
+      fi
+      if [ "$status" -ne 0 ]; then
         echo_e "ERROR: failed to commit submodule $path" >&2
         echo "Earlier submodule commits may already exist; the superproject was not committed." >&2
         return 1
       fi
+      committed_submodule=1
     fi
   done
 
@@ -1542,6 +1557,12 @@ function submodule_commit() {
 
   if [ "${#top_paths[@]}" -gt 0 ]; then
     "$GIT_PROGRAM" --literal-pathspecs "${SUBMODULE_GIT_OPTS[@]}" -C "$YADM_WORK" add -u -- "${top_paths[@]}" || return "$?"
+  fi
+
+  if [ "$committed_submodule" = 1 ] && [ "$quiet" = 0 ]; then
+    printf 'Superproject:\n'
+    "$GIT_PROGRAM" "${SUBMODULE_GIT_OPTS[@]}" commit "${submodule_args[@]}" 2>&1 | sed 's/^./  &/'
+    return "${PIPESTATUS[0]}"
   fi
 
   "$GIT_PROGRAM" "${SUBMODULE_GIT_OPTS[@]}" commit "${submodule_args[@]}"
