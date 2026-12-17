@@ -1420,7 +1420,7 @@ function submodule_commit() {
 
   local -a args=("$@")
   local recursive=1 has_message=0
-  local i=0 arg value
+  local i=0 arg value cluster k char
   while [ "$i" -lt "${#args[@]}" ]; do
     arg="${args[$i]}"
     case "$arg" in
@@ -1442,6 +1442,30 @@ function submodule_commit() {
         recursive=0
         ;;
       -*)
+        # A cluster of short options may contain -m or -F. The message is
+        # the next argument when the option is the last of the cluster,
+        # otherwise it is attached to the cluster. Options taking an
+        # argument consume the rest of the cluster or the next argument.
+        cluster="${arg#-}"
+        for ((k=0; k<${#cluster}; k++)); do
+          char="${cluster:$k:1}"
+          case "$char" in
+            m|F)
+              has_message=1
+              [ "$k" -eq $((${#cluster} - 1)) ] && i=$((i + 1))
+              break
+              ;;
+            c|C|t)
+              [ "$k" -eq $((${#cluster} - 1)) ] && i=$((i + 1))
+              break
+              ;;
+            u|S)
+              # the optional argument is attached to the cluster, never
+              # the next one
+              [ "$k" -lt $((${#cluster} - 1)) ] && break
+              ;;
+          esac
+        done
         ;;
       *)
         recursive=0
@@ -1522,6 +1546,61 @@ function submodule_commit() {
 
   "$GIT_PROGRAM" "${SUBMODULE_GIT_OPTS[@]}" commit "${submodule_args[@]}"
   return "$?"
+}
+
+# Push the superproject and its initialized submodules. Git's own submodule
+# recursion passes the superproject refspec to every submodule, which fails
+# when their branch names differ. Push each submodule with its own upstream
+# first, then the superproject with Git's recursion disabled.
+function push_command() {
+
+  if ! submodule_recurse_enabled; then
+    "$GIT_PROGRAM" "${SUBMODULE_GIT_OPTS[@]}" -C "$YADM_WORK" push "$@"
+    return "$?"
+  fi
+
+  # An explicit --recurse-submodules keeps Git's own behavior.
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
+      --recurse-submodules|--recurse-submodules=*|--no-recurse-submodules)
+        "$GIT_PROGRAM" "${SUBMODULE_GIT_OPTS[@]}" -C "$YADM_WORK" push "$@"
+        return "$?"
+        ;;
+    esac
+  done
+
+  # The dry run of the superproject must also cover the submodules.
+  local -a submodule_args=()
+  for arg in "$@"; do
+    case "$arg" in
+      --dry-run|-n) submodule_args+=(--dry-run) ;;
+    esac
+  done
+
+  local submodules status
+  submodules="$("$GIT_PROGRAM" "${SUBMODULE_GIT_OPTS[@]}" -C "$YADM_WORK" submodule foreach --recursive --quiet 'printf "%s\n" "$displaypath"')"
+  status="$?"
+  [ "$status" = 0 ] || return "$status"
+
+  local path sm_dir
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    sm_dir="$YADM_WORK/$path"
+    [ -d "$sm_dir" ] || continue
+    if ! (unset GIT_DIR GIT_WORK_TREE; "$GIT_PROGRAM" -C "$sm_dir" rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' >/dev/null 2>&1); then
+      debug "Skipping submodule $path: no upstream branch"
+      continue
+    fi
+    debug "Pushing submodule $path"
+    (unset GIT_DIR GIT_WORK_TREE; "$GIT_PROGRAM" -C "$sm_dir" push "${submodule_args[@]}") || return "$?"
+  done <<EOF
+$submodules
+EOF
+
+  "$GIT_PROGRAM" "${SUBMODULE_GIT_OPTS[@]}" -c push.recurseSubmodules=no -C "$YADM_WORK" push "$@"
+  return "$?"
+
 }
 
 # Add a path, prompting before turning an existing repository into a
@@ -1762,6 +1841,10 @@ function git_command() {
       # regardless of the caller's directory.
       debug "Running git submodule command in $YADM_WORK"
       "$GIT_PROGRAM" "${SUBMODULE_GIT_OPTS[@]}" -C "$YADM_WORK" submodule "${@:2}"
+      return "$?"
+      ;;
+    push)
+      push_command "${@:2}"
       return "$?"
       ;;
     add)
