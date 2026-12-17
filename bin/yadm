@@ -181,10 +181,12 @@ function main() {
 
 # ****** Alternate Processing ******
 
-function score_file() {
-  src="$1"
-  tgt="${src%%##*}"
-  conditions="${src#*##}"
+function alt_resolve() {
+  # Resolve the target and the conditions of an alternate source. The source
+  # may be a work tree relative path or a full path below $YADM_ALT.
+  local alt_src="$1"
+  tgt="${alt_src%%##*}"
+  conditions="${alt_src#*##}"
 
   if [ "${tgt#"$YADM_ALT/"}" != "${tgt}" ]; then
     tgt="${YADM_BASE}/${tgt#"$YADM_ALT/"}"
@@ -198,6 +200,11 @@ function score_file() {
   elif [[ "$tgt" == "${YADM_BASE}/themntc/"* ]]; then
     tgt="/mnt/c/${tgt#${YADM_BASE}/themntc/}"
   fi
+}
+
+function score_file() {
+  src="$1"
+  alt_resolve "$src"
 
   score=0
   IFS=',' read -ra fields <<< "$conditions"
@@ -571,6 +578,11 @@ function move_file() {
 
 function alt() {
 
+  if [ "$1" = "list" ]; then
+    alt_list
+    return
+  fi
+
   require_repo
   parse_encrypt
 
@@ -629,6 +641,104 @@ function alt() {
   remove_stale_links
   report_invalid_alts
 
+}
+
+function alt_display_path() {
+  local path="$1"
+  if [ "$path" = "$HOME" ]; then
+    echo "~"
+  elif [[ "$path" == "$HOME/"* ]]; then
+    echo "~/${path#"$HOME/"}"
+  else
+    echo "$path"
+  fi
+}
+
+# Print one line per tracked alternate, without changing any link. The
+# classification is done by score_file() in a subshell, so the arrays and the
+# invalid list it fills cannot affect this shell.
+function alt_list() {
+
+  require_repo
+  parse_encrypt
+
+  local local_class
+  local -a local_classes
+  local local_arch
+  local local_system
+  local local_host
+  local local_user
+  local local_distro
+  local local_distro_family
+  set_local_alt_values
+
+  cd_work "Alternates" || return
+
+  # determine all tracked files
+  local tracked_files=()
+  local IFS=$'\n'
+  local tracked_file
+  for tracked_file in $("$GIT_PROGRAM" ls-files | LC_ALL=C sort); do
+    tracked_files+=("$tracked_file")
+  done
+
+  local -a alt_lines=()
+  local alt_path src conditions_display kind status cmd
+  local template_found
+  for alt_path in "${tracked_files[@]}" "${ENCRYPT_INCLUDE_FILES[@]}"; do
+    [[ "$alt_path" =~ .\#\#. ]] || continue
+    src="$YADM_BASE/$alt_path"
+    alt_resolve "$src"
+    conditions_display="$conditions"
+
+    kind=$(
+      loud=
+      alt_scores=()
+      alt_targets=()
+      alt_sources=()
+      alt_template_cmds=()
+      INVALID_ALT=()
+      score_file "$src"
+      if [ "${#INVALID_ALT[@]}" -gt 0 ]; then
+        echo invalid
+      else
+        template_found=0
+        for cmd in "${alt_template_cmds[@]}"; do
+          [ -n "$cmd" ] && template_found=1
+        done
+        if [ "$template_found" = 1 ]; then
+          echo template
+        elif [ "${#alt_targets[@]}" -eq 0 ]; then
+          echo inactive
+        else
+          echo active
+        fi
+      fi
+    )
+
+    status="$kind"
+    if [ "$kind" = "active" ]; then
+      if [ ! -e "$src" ]; then
+        status="source-missing"
+      elif [ -L "$tgt" ]; then
+        if [ "$tgt" -ef "$src" ]; then
+          status="linked"
+        else
+          status="stale"
+        fi
+      elif [ -e "$tgt" ]; then
+        status="not-linked"
+      else
+        status="missing"
+      fi
+    fi
+
+    alt_lines+=("$(alt_display_path "$src") -> $(alt_display_path "$tgt") [$conditions_display] $status")
+  done
+
+  if [ "${#alt_lines[@]}" -gt 0 ]; then
+    printf '%s\n' "${alt_lines[@]}" | LC_ALL=C sort -u
+  fi
 }
 
 function report_invalid_alts() {
@@ -824,6 +934,8 @@ function clone() {
   DO_BOOTSTRAP=1
   local -a args
   local -i do_checkout=1
+  local do_submodules=
+  local -a submodule_paths=()
   while [[ $# -gt 0 ]] ; do
     case "$1" in
       --bootstrap) # force bootstrap, without prompt
@@ -838,7 +950,19 @@ function clone() {
       -n|--no-checkout)
         do_checkout=0
       ;;
-      --bare|--mirror|--recurse-submodules*|--recursive|--separate-git-dir=*)
+      --recursive|--recurse-submodules)
+        # force submodule initialization; it is done after checkout
+        do_submodules=1
+      ;;
+      --recurse-submodules=*)
+        # limit submodule initialization to the given path
+        do_submodules=1
+        submodule_paths+=("${1#*=}")
+      ;;
+      --no-recurse-submodules)
+        do_submodules=0
+      ;;
+      --bare|--mirror|--separate-git-dir=*)
         # ignore arguments without separate parameter
       ;;
       --separate-git-dir)
@@ -851,6 +975,15 @@ function clone() {
     esac
     shift
   done
+
+  # With no explicit flag, follow yadm.submodule.recurse.
+  if [ -z "$do_submodules" ]; then
+    if submodule_recurse_enabled; then
+      do_submodules=1
+    else
+      do_submodules=0
+    fi
+  fi
 
   [ -n "$DEBUG" ] && display_private_perms "initial"
 
@@ -922,9 +1055,34 @@ EOF
 
       [ -n "$DEBUG" ] && display_private_perms "post-checkout"
 
+      if [ "$do_submodules" = 1 ]; then
+        debug "Initializing submodules"
+        if [ "${#submodule_paths[@]}" -gt 0 ]; then
+          "$GIT_PROGRAM" -C "$YADM_WORK" submodule update --init --recursive -- "${submodule_paths[@]}" ||
+            echo "Warning: unable to initialize the requested submodules." >&2
+        else
+          "$GIT_PROGRAM" -C "$YADM_WORK" submodule update --init --recursive ||
+            echo "Warning: unable to initialize submodules." >&2
+        fi
+      fi
+
       CHANGES_POSSIBLE=1
   fi
 
+}
+
+# Print every value of a supported configuration, one per line. Read-only:
+# local.* comes from the repository, everything else from $YADM_CONFIG.
+function config_value_all() {
+  local key="$1"
+  if [[ "$key" =~ ^local\.(class|arch|os|hostname|user)$ ]]; then
+    [ -d "$YADM_REPO" ] || return 0
+    "$GIT_PROGRAM" config --get-all "$key" 2>/dev/null
+  else
+    [ -f "$YADM_CONFIG" ] || return 0
+    "$GIT_PROGRAM" config --file="$(mixed_path "$YADM_CONFIG")" --get-all "$key" 2>/dev/null
+  fi
+  return 0
 }
 
 function config() {
@@ -941,7 +1099,16 @@ function config() {
     echo
     local IFS=$'\n'
     for supported_config in $(introspect_configs); do
-      echo "  ${supported_config}"
+      local values
+      values="$(config_value_all "$supported_config")"
+      if [ -z "$values" ]; then
+        echo "  ${supported_config}"
+      else
+        local value
+        while IFS= read -r value; do
+          echo "  ${supported_config} ${value}"
+        done <<< "$values"
+      fi
     done
     echo
     # the configuration file, relative to the home directory, so that it
@@ -1143,6 +1310,8 @@ function enter() {
   require_shell
   require_repo
 
+  configure_submodule_repo
+
   local -a shell_opts
   local shell_path=""
   if [[ "$SHELL" =~ bash$ ]]; then
@@ -1178,6 +1347,390 @@ function enter() {
   fi
 }
 
+function submodule_recurse_enabled() {
+  [ "$(config --bool yadm.submodule.recurse 2>/dev/null)" != "false" ]
+}
+
+# Set the -c options which make Git behave like yadm's submodule setting,
+# regardless of the repository configuration.
+function submodule_git_options() {
+  SUBMODULE_GIT_OPTS=()
+  if submodule_recurse_enabled; then
+    SUBMODULE_GIT_OPTS=(-c submodule.recurse=true -c fetch.recurseSubmodules=on-demand -c push.recurseSubmodules=on-demand -c diff.submodule=diff -c status.submoduleSummary=true)
+  else
+    SUBMODULE_GIT_OPTS=(-c submodule.recurse=false -c fetch.recurseSubmodules=no -c push.recurseSubmodules=no -c diff.submodule=short -c status.submoduleSummary=false)
+  fi
+}
+
+# Set LS_FILES_RECURSE when a tracked ls-files mode supports recursion.
+function ls_files_recurse_args() {
+  LS_FILES_RECURSE=()
+  submodule_recurse_enabled || return 0
+  local arg
+  for arg in "$@"; do
+    [ "$arg" = "--" ] && break
+    case "$arg" in
+      --recurse-submodules|--recurse-submodules=*|--no-recurse-submodules)
+        return 0
+        ;;
+      --others|--deleted|--modified|--killed|--unmerged|--directory|--error-unmatch|--with-tree|--with-tree=*)
+        return 0
+        ;;
+    esac
+  done
+  LS_FILES_RECURSE=(--recurse-submodules)
+}
+
+# Write the native Git equivalents of yadm.submodule.recurse into the yadm
+# repository, so "yadm enter" and direct Git commands behave consistently.
+function configure_submodule_repo() {
+  if submodule_recurse_enabled; then
+    "$GIT_PROGRAM" config submodule.recurse true
+    "$GIT_PROGRAM" config fetch.recurseSubmodules on-demand
+    "$GIT_PROGRAM" config push.recurseSubmodules on-demand
+    "$GIT_PROGRAM" config diff.submodule diff
+    "$GIT_PROGRAM" config status.submoduleSummary true
+  else
+    "$GIT_PROGRAM" config submodule.recurse false
+    "$GIT_PROGRAM" config fetch.recurseSubmodules no
+    "$GIT_PROGRAM" config push.recurseSubmodules no
+    "$GIT_PROGRAM" config diff.submodule short
+    "$GIT_PROGRAM" config status.submoduleSummary false
+  fi
+}
+
+function absolute_commit_path() {
+  local path="$1"
+  if [ "$path" = "-" ] || [[ "$path" == /* ]]; then
+    echo "$path"
+  else
+    echo "$PWD/${path#./}"
+  fi
+}
+
+# Commit tracked changes in initialized submodules, deepest first, then the
+# superproject. Only a non-interactive commit with -m or -F is unambiguous
+# enough to repeat in every submodule.
+function submodule_commit() {
+
+  if ! submodule_recurse_enabled; then
+    "$GIT_PROGRAM" "${SUBMODULE_GIT_OPTS[@]}" commit "$@"
+    return "$?"
+  fi
+
+  local -a args=("$@")
+  local recursive=1 has_message=0
+  local i=0 arg value
+  while [ "$i" -lt "${#args[@]}" ]; do
+    arg="${args[$i]}"
+    case "$arg" in
+      --)
+        recursive=0
+        break
+        ;;
+      -m|--message|-F|--file)
+        has_message=1
+        i=$((i + 1))
+        ;;
+      -c|-C|--author|--date|-t|--template|--fixup|--squash|--reuse-message)
+        i=$((i + 1))
+        ;;
+      --message=*|--file=*|-m?*|-F?*)
+        has_message=1
+        ;;
+      --amend|--dry-run|-i|--interactive|-p|--patch|--pathspec-from-file|--pathspec-from-file=*)
+        recursive=0
+        ;;
+      -*)
+        ;;
+      *)
+        recursive=0
+        ;;
+    esac
+    i=$((i + 1))
+  done
+
+  if [ "$recursive" != 1 ] || [ "$has_message" != 1 ]; then
+    "$GIT_PROGRAM" "${SUBMODULE_GIT_OPTS[@]}" commit "$@"
+    return "$?"
+  fi
+
+  # Resolve file arguments against the caller's directory, so they remain
+  # valid when the commit runs inside a submodule.
+  local -a submodule_args=()
+  i=0
+  while [ "$i" -lt "${#args[@]}" ]; do
+    arg="${args[$i]}"
+    case "$arg" in
+      -F|--file|-t|--template)
+        submodule_args+=("$arg")
+        if [ $((i + 1)) -lt "${#args[@]}" ]; then
+          i=$((i + 1))
+          submodule_args+=("$(absolute_commit_path "${args[$i]}")")
+        fi
+        ;;
+      --file=*|--template=*)
+        value="${arg#*=}"
+        submodule_args+=("${arg%%=*}=$(absolute_commit_path "$value")")
+        ;;
+      *)
+        submodule_args+=("$arg")
+        ;;
+    esac
+    i=$((i + 1))
+  done
+
+  # Initialized submodules, deepest first, so nested gitlinks are committed
+  # in their parent before the superproject is committed.
+  local -a submodules=()
+  local path
+  while IFS= read -r path; do
+    [ -n "$path" ] && submodules+=("$path")
+  done < <("$GIT_PROGRAM" "${SUBMODULE_GIT_OPTS[@]}" -C "$YADM_WORK" submodule foreach --recursive --quiet 'printf "%s\n" "$displaypath"')
+
+  local -a reversed=()
+  local j
+  for ((j=${#submodules[@]} - 1; j >= 0; j--)); do
+    reversed+=("${submodules[$j]}")
+  done
+
+  local sm_dir
+  for path in "${reversed[@]}"; do
+    sm_dir="$YADM_WORK/$path"
+    [ -d "$sm_dir" ] || continue
+    if ! (unset GIT_DIR GIT_WORK_TREE; "$GIT_PROGRAM" -C "$sm_dir" diff --quiet) ||
+       ! (unset GIT_DIR GIT_WORK_TREE; "$GIT_PROGRAM" -C "$sm_dir" diff --cached --quiet); then
+      debug "Committing submodule $path"
+      if ! (unset GIT_DIR GIT_WORK_TREE; "$GIT_PROGRAM" -C "$sm_dir" commit -a "${submodule_args[@]}"); then
+        echo_e "ERROR: failed to commit submodule $path" >&2
+        echo "Earlier submodule commits may already exist; the superproject was not committed." >&2
+        return 1
+      fi
+    fi
+  done
+
+  # Stage the gitlinks of the top-level submodules. Nested gitlinks have
+  # already been staged by the deepest-first "commit -a" above.
+  local -a top_paths=()
+  while IFS= read -r path; do
+    [ -n "$path" ] && top_paths+=("$path")
+  done < <("$GIT_PROGRAM" "${SUBMODULE_GIT_OPTS[@]}" -C "$YADM_WORK" submodule foreach --quiet 'printf "%s\n" "$displaypath"')
+
+  if [ "${#top_paths[@]}" -gt 0 ]; then
+    "$GIT_PROGRAM" --literal-pathspecs "${SUBMODULE_GIT_OPTS[@]}" -C "$YADM_WORK" add -u -- "${top_paths[@]}" || return "$?"
+  fi
+
+  "$GIT_PROGRAM" "${SUBMODULE_GIT_OPTS[@]}" commit "${submodule_args[@]}"
+  return "$?"
+}
+
+# Add a path, prompting before turning an existing repository into a
+# submodule. Other add forms are passed to Git unchanged.
+function add_command() {
+
+  local plain=1 arg
+  for arg in "$@"; do
+    case "$arg" in
+      --dry-run|-n|--patch|-p|--interactive|-i|--intent-to-add|-N|-A|--all|-u|--update|--pathspec-from-file|--pathspec-from-file=*)
+        plain=0
+        ;;
+    esac
+  done
+
+  if [ "$plain" != 1 ]; then
+    "$GIT_PROGRAM" "${SUBMODULE_GIT_OPTS[@]}" add "$@"
+    return "$?"
+  fi
+
+  local -a git_args=()
+  local end_options=0 path answer abs top rel
+  for arg in "$@"; do
+    if [ "$end_options" = 0 ]; then
+      case "$arg" in
+        --) end_options=1; git_args+=("$arg"); continue ;;
+        -*) git_args+=("$arg"); continue ;;
+      esac
+    fi
+
+    # A symlink to a repository is a symlink, not a submodule candidate.
+    if [ -L "$arg" ] || [ ! -d "$arg" ]; then
+      git_args+=("$arg")
+      continue
+    fi
+
+    abs=$(cd "$arg" && pwd -P 2>/dev/null)
+    top=$(unset GIT_DIR GIT_WORK_TREE; "$GIT_PROGRAM" -C "$arg" rev-parse --show-toplevel 2>/dev/null)
+    if [ -z "$abs" ] || [ "$top" != "$abs" ]; then
+      git_args+=("$arg")
+      continue
+    fi
+
+    # An existing gitlink is a normal add.
+    rel="${abs#"$YADM_WORK"/}"
+    if "$GIT_PROGRAM" --literal-pathspecs -C "$YADM_WORK" ls-files --stage -- "$rel" 2>/dev/null | grep -q '^160000 '; then
+      git_args+=("$arg")
+      continue
+    fi
+
+    printf 'Add %s as a submodule? [y/N] ' "$arg"
+    answer=
+    read -r answer
+    case "$answer" in
+      y|Y|yes|YES|Yes)
+        submodule_add_path "$arg" || return "$?"
+        ;;
+      *)
+        echo "Not adding $arg as a submodule."
+        return 0
+        ;;
+    esac
+  done
+
+  if [ "${#git_args[@]}" -gt 0 ]; then
+    "$GIT_PROGRAM" "${SUBMODULE_GIT_OPTS[@]}" add "${git_args[@]}"
+    return "$?"
+  fi
+  return 0
+}
+
+function submodule_add_path() {
+
+  local path="$1"
+  local abs name url local_url=0
+  abs=$(cd "$path" && pwd -P 2>/dev/null)
+  if [ -z "$abs" ]; then
+    echo "Cannot resolve $path" >&2
+    return 1
+  fi
+  name="${abs##*/}"
+
+  case "$abs" in
+    "$YADM_WORK"/*) ;;
+    *)
+      echo "Cannot add $abs as a submodule: it is outside the work tree $YADM_WORK." >&2
+      return 1
+      ;;
+  esac
+
+  # Probe the candidate without yadm's repository in the environment.
+  url=$(unset GIT_DIR GIT_WORK_TREE; "$GIT_PROGRAM" -C "$abs" config --get remote.origin.url 2>/dev/null)
+  if [ -z "$url" ]; then
+    url="$abs"
+    local_url=1
+    echo "Warning: $path has no origin URL; using its local path as the submodule URL."
+  fi
+
+  # A repository already below $YADM_DIR/submodules is registered in place,
+  # not moved onto itself.
+  case "$abs" in
+    "$YADM_DIR/submodules"/*)
+      submodule_add_direct "$abs" "$name" "$url"
+      return "$?"
+      ;;
+  esac
+
+  # A repository nested inside another Git repository cannot be registered
+  # where it is; it is moved below $YADM_DIR/submodules.
+  local parent="${abs%/*}" nested=0
+  while [ -n "$parent" ] && [ "$parent" != "$YADM_WORK" ] && [ "$parent" != "/" ]; do
+    if [ -e "$parent/.git" ]; then
+      nested=1
+      break
+    fi
+    parent="${parent%/*}"
+  done
+
+  if [ "$nested" = 0 ]; then
+    submodule_add_direct "$abs" "$name" "$url"
+    return "$?"
+  fi
+
+  submodule_add_nested "$abs" "$name" "$url" "$local_url"
+  return "$?"
+}
+
+function submodule_add_direct() {
+  local abs="$1" name="$2" url="$3"
+  local rel="${abs#"$YADM_WORK"/}"
+
+  # "submodule add --force" cannot convert normal index entries into a
+  # gitlink, so refuse instead of leaving a confusing failure.
+  local tracked
+  tracked=$("$GIT_PROGRAM" --literal-pathspecs -C "$YADM_WORK" ls-files -- "$rel" 2>/dev/null)
+  if [ -n "$tracked" ]; then
+    echo "Cannot add $rel as a submodule: the path is already tracked as normal files." >&2
+    echo "git submodule add --force cannot convert normal index entries into a gitlink." >&2
+    echo "Remove or move those tracked files first, then add the submodule." >&2
+    return 1
+  fi
+
+  "$GIT_PROGRAM" -C "$YADM_WORK" submodule add --name "$name" "$url" "$rel"
+}
+
+function submodule_add_nested() {
+  local abs="$1" name="$2" url="$3" local_url="$4"
+
+  case "$YADM_DIR" in
+    "$YADM_WORK"/*) ;;
+    *)
+      echo "Cannot move $abs into $YADM_DIR/submodules: the yadm directory is outside the work tree." >&2
+      return 1
+      ;;
+  esac
+
+  local dest="$YADM_DIR/submodules/$name"
+  local rel_dest="${dest#"$YADM_WORK"/}"
+  local rel="${abs#"$YADM_WORK"/}"
+  local alt_path="$YADM_ALT/thehome/$rel##default"
+  local use_url="$url"
+  [ "$local_url" = 1 ] && use_url="$dest"
+
+  if [ -e "$dest" ] || [ -L "$dest" ]; then
+    echo "Cannot move $abs to $dest: the destination already exists." >&2
+    return 1
+  fi
+  if [ -e "$alt_path" ] || [ -L "$alt_path" ]; then
+    echo "Cannot create the alternate $alt_path: it already exists." >&2
+    return 1
+  fi
+  if [ -z "$use_url" ]; then
+    echo "Cannot add $abs as a submodule: no URL is available." >&2
+    return 1
+  fi
+
+  # Do not stay inside the directory being moved.
+  cd "$YADM_WORK" || return 1
+  mkdir -p "$YADM_DIR/submodules" || return 1
+  mv "$abs" "$dest" || return 1
+
+  if ! "$GIT_PROGRAM" -C "$YADM_WORK" submodule add --name "$name" "$use_url" "$rel_dest"; then
+    mv "$dest" "$abs"
+    [ -L "$alt_path" ] && rm -f "$alt_path"
+    return 1
+  fi
+
+  mkdir -p "${alt_path%/*}" || {
+    echo "The submodule was registered, but creating the alternate directory failed." >&2
+    return 1
+  }
+  local rel_source
+  rel_source=$(relative_path "${alt_path%/*}" "$dest")
+  if ! ln -s "$rel_source" "$alt_path"; then
+    echo "The submodule was registered, but creating the alternate $alt_path failed." >&2
+    return 1
+  fi
+  if ! "$GIT_PROGRAM" --literal-pathspecs -C "$YADM_WORK" add -- "${alt_path#"$YADM_WORK"/}"; then
+    echo "The submodule was registered, but staging the alternate $alt_path failed." >&2
+    return 1
+  fi
+
+  if ! alt; then
+    echo "The submodule was registered, but linking the alternate failed." >&2
+    return 1
+  fi
+  return 0
+}
+
 function git_command() {
 
   require_repo
@@ -1201,9 +1754,33 @@ function git_command() {
 
   CHANGES_POSSIBLE=1
 
+  submodule_git_options
+
+  case "$1" in
+    submodule)
+      # Git's submodule command needs a work tree, so run it from $YADM_WORK
+      # regardless of the caller's directory.
+      debug "Running git submodule command in $YADM_WORK"
+      "$GIT_PROGRAM" "${SUBMODULE_GIT_OPTS[@]}" -C "$YADM_WORK" submodule "${@:2}"
+      return "$?"
+      ;;
+    add)
+      add_command "${@:2}"
+      return "$?"
+      ;;
+    commit)
+      submodule_commit "${@:2}"
+      return "$?"
+      ;;
+    ls-files)
+      ls_files_recurse_args "$@"
+      set -- ls-files "${LS_FILES_RECURSE[@]}" "${@:2}"
+      ;;
+  esac
+
   # pass commands through to git
   debug "Running git command $GIT_PROGRAM $*"
-  "$GIT_PROGRAM" "$@"
+  "$GIT_PROGRAM" "${SUBMODULE_GIT_OPTS[@]}" "$@"
   return "$?"
 }
 
@@ -1263,11 +1840,17 @@ Commands:
                                                  ".config///" everything
                                yadm.list.include   Prefixes listed even when
                                                  they are excluded
+                               yadm.submodule.recurse
+                                                 Recurse into submodules for
+                                                 Git commands; default true
   yadm list [-a] [<path>...] - List tracked or untracked files
                                -a            All files, home shown as ~/
                                --untrack     Untracked files, no ignored ones
                                --untrack-all Untracked files, with ignored ones
+                               --submodule   Submodule roots; with --untrack,
+                                             their untracked files as well
                                -z            NUL separated output
+                               -s            No config block (with --untrack)
                                --full-name   Paths relative to work tree root
                                Tracked files come from the current directory,
                                untracked files from managed directories only.
@@ -1280,6 +1863,7 @@ Commands:
                                paths start with ~/ (the full work tree path
                                when that is not the home directory).
   yadm alt                   - Create links for alternates
+                               list                List tracked alternates
   yadm bootstrap             - Execute \$HOME/.config/yadm/bootstrap
   yadm encrypt               - Encrypt files
   yadm decrypt [-l]          - Decrypt files
@@ -1387,6 +1971,7 @@ yadm.openssl-ciphername
 yadm.openssl-old
 yadm.openssl-program
 yadm.ssh-perms
+yadm.submodule.recurse
 EOF
   printf '%s' "$msg"
 }
@@ -1419,9 +2004,12 @@ function list() {
     cd_work "List" || return
   fi
 
-  # "--untrack" and "--untrack-all" select the untracked listing modes;
-  # they are only recognized before "--", after it they are plain pathspecs
+  # "--untrack" and "--untrack-all" select the untracked listing modes,
+  # "--submodule" selects the submodule roots of the tracked listing or
+  # extends the untracked listing into the submodules; they are only
+  # recognized before "--", after it they are plain pathspecs
   local mode=""
+  local submodule=0
   local rest=()
   local terminator=0
   local arg
@@ -1434,11 +2022,17 @@ function list() {
       --) terminator=1; rest+=("$arg") ;;
       --untrack) mode="untrack" ;;
       --untrack-all) mode="untrack-all" ;;
+      --submodule) submodule=1 ;;
       *) rest+=("$arg") ;;
     esac
   done
 
   if [ -z "$mode" ] ; then
+    if [ "$submodule" = 1 ] ; then
+      # list the roots of the submodules only, never their contents
+      list_submodule_tracked "${rest[@]}"
+      return
+    fi
     if [ -n "$LIST_ALL" ] ; then
       # list all tracked files, their paths start with "~/" like the home
       # directory they are relative to
@@ -1450,7 +2044,7 @@ function list() {
     return
   fi
 
-  list_untracked "$mode" "${rest[@]}"
+  list_untracked "$mode" "$submodule" "${rest[@]}"
 
 }
 
@@ -1492,6 +2086,61 @@ function list_tracked_all() {
 
 }
 
+# The tracked listing of "--submodule": only the roots of the submodules, the
+# entries of mode 160000, never their contents. The paths are printed like
+# those of the plain tracked listing; "-a" prefixes them with the work tree.
+function list_submodule_tracked() {
+
+  # only "-z", "--full-name", "--" and pathspecs are honored; any other
+  # option is rejected instead of silently changing the format of the output
+  local use_z=0
+  local full_name=0
+  local pathspecs=()
+  local terminator=0
+  local arg
+  for arg in "$@" ; do
+    if [ "$terminator" = 1 ] ; then
+      pathspecs+=("$arg")
+      continue
+    fi
+    case "$arg" in
+      --) terminator=1 ;;
+      -z) use_z=1 ;;
+      --full-name) full_name=1 ;;
+      -*) list_submodule_unsupported_option "$arg" ;;
+      *) pathspecs+=("$arg") ;;
+    esac
+  done
+
+  LIST_WORK_TREE="$(list_work_tree)"
+
+  local -a git_args=(ls-files --stage -z)
+  [ "$full_name" = 1 ] && git_args+=(--full-name)
+
+  # "-a" lists from the work tree root, the paths start with "~/" like the
+  # home directory they are relative to
+  local prefix=""
+  [ -n "$LIST_ALL" ] && prefix="$(list_all_prefix)"
+
+  local entry path status
+  "$GIT_PROGRAM" "${git_args[@]}" -- "${pathspecs[@]}" |
+    while IFS= read -r -d '' entry ; do
+      case "$entry" in
+        160000\ *) path="${entry#*$'\t'}" ;;
+        *) continue ;;
+      esac
+      if [ "$use_z" = 1 ] ; then
+        printf '%s\0' "$prefix$path"
+      else
+        printf '%s\n' "$prefix$path"
+      fi
+    done
+  status=${PIPESTATUS[0]}
+
+  return "$status"
+
+}
+
 # The prefix of the paths printed with "-a": the work tree written as "~/"
 # when it is the home directory, as its full path otherwise.
 function list_all_prefix() {
@@ -1520,12 +2169,14 @@ function list_all_prefix() {
 function list_untracked() {
 
   local mode="$1"
-  shift
+  local submodule="$2"
+  shift 2
 
-  # in untracked mode only "-z", "--full-name", "--" and pathspecs are
+  # in untracked mode only "-z", "-s", "--full-name", "--" and pathspecs are
   # honored; any other option is rejected instead of silently changing the
-  # format of the output
+  # format of the output. "-s" hides the configuration block.
   local use_z=0
+  local show_config=1
   local full_name=0
   local pathspecs=()
   local terminator=0
@@ -1538,6 +2189,7 @@ function list_untracked() {
     case "$arg" in
       --) terminator=1 ;;
       -z) use_z=1 ;;
+      -s) show_config=0 ;;
       --full-name) full_name=1 ;;
       -*) list_unsupported_option "$arg" ;;
       *) pathspecs+=("$arg") ;;
@@ -1565,9 +2217,12 @@ function list_untracked() {
   list_scope "$cwd_rel" "${LIST_MANAGED_DIRS[@]}"
 
   # an empty scope lists nothing; git must not be run without pathspecs,
-  # because that would scan the whole work tree
+  # because that would scan the whole work tree. With "--submodule" the
+  # submodules are still listed, they do not depend on the scope.
+  local scope_empty=0
   if [ "${#LIST_SCOPE_LEVELS[@]}" -eq 0 ] && [ "${#LIST_SCOPE_DIRS[@]}" -eq 0 ] ; then
-    return 0
+    scope_empty=1
+    [ "$submodule" = 1 ] || return 0
   fi
 
   # the scope is passed to git, so unrelated parts of the work tree are not
@@ -1669,50 +2324,166 @@ function list_untracked() {
 
   local path keep j=0
   local git_status=0
-  "$GIT_PROGRAM" ls-files "${git_args[@]}" -- "${specs[@]}" |
-    {
-      while IFS= read -r -d '' path ; do
-        # the files outside of the scope are not listed
-        keep=0
-        case "$path" in
-          */*) parent="${path%/*}" ;;
-          *) parent="" ;;
-        esac
-        for level in "${LIST_SCOPE_LEVELS[@]}" ; do
-          [ "$parent" = "$level" ] && keep=1
-        done
-        if [ "$keep" = 0 ] ; then
-          for dir in "${LIST_SCOPE_DIRS[@]}" ; do
-            if [ "$path" = "$dir" ] || [ "${path#"$dir/"}" != "$path" ] ; then
-              keep=1
-              break
-            fi
+  if [ "$scope_empty" = 0 ] ; then
+    "$GIT_PROGRAM" ls-files "${git_args[@]}" -- "${specs[@]}" |
+      {
+        while IFS= read -r -d '' path ; do
+          # the files outside of the scope are not listed
+          keep=0
+          case "$path" in
+            */*) parent="${path%/*}" ;;
+            *) parent="" ;;
+          esac
+          for level in "${LIST_SCOPE_LEVELS[@]}" ; do
+            [ "$parent" = "$level" ] && keep=1
           done
-        fi
-        [ "$keep" = 1 ] || continue
-        # the summaries which come before this file
+          if [ "$keep" = 0 ] ; then
+            for dir in "${LIST_SCOPE_DIRS[@]}" ; do
+              if [ "$path" = "$dir" ] || [ "${path#"$dir/"}" != "$path" ] ; then
+                keep=1
+                break
+              fi
+            done
+          fi
+          [ "$keep" = 1 ] || continue
+          # the summaries which come before this file
+          while [ "$j" -lt "${#sums[@]}" ] ; do
+            [[ "${sums[$j]}" < "$path" ]] || break
+            list_print "${sums[$j]}"
+            j=$((j + 1))
+          done
+          list_print "$path"
+        done
+        # the summaries which come after the last file
         while [ "$j" -lt "${#sums[@]}" ] ; do
-          [[ "${sums[$j]}" < "$path" ]] || break
           list_print "${sums[$j]}"
           j=$((j + 1))
         done
-        list_print "$path"
-      done
-      # the summaries which come after the last file
-      while [ "$j" -lt "${#sums[@]}" ] ; do
-        list_print "${sums[$j]}"
-        j=$((j + 1))
-      done
-    }
-  git_status=${PIPESTATUS[0]}
-
-  # the settings of the listing are shown at the end; only the keys and the
-  # file holding them are shown, not their values
-  if [ "$git_status" = 0 ] ; then
-    list_show_config "$use_z"
+      }
+    git_status=${PIPESTATUS[0]}
   fi
 
-  return "$git_status"
+  # the submodules are listed after the superproject entries, grouped by
+  # submodule; the two groups are not merge-sorted
+  local sub_status=0
+  if [ "$submodule" = 1 ] && [ "$git_status" = 0 ] ; then
+    list_untracked_submodules "$mode" "$cwd_rel" "${pathspecs[@]}"
+    sub_status="$?"
+  fi
+
+  # the settings of the listing are shown at the end; only the keys and the
+  # file holding them are shown, not their values. An empty scope lists
+  # nothing unless a submodule was scanned. "-s" hides the block.
+  if [ "$show_config" = 1 ] && [ "$git_status" = 0 ] && [ "$sub_status" = 0 ] ; then
+    if [ "$scope_empty" = 0 ] || [ "${LIST_SUBMODULE_SCANNED:-0}" = 1 ] ; then
+      list_show_config "$use_z"
+    fi
+  fi
+
+  [ "$git_status" -ne 0 ] && return "$git_status"
+  return "$sub_status"
+
+}
+
+# List the untracked files of the initialized submodules which are in scope.
+# The superproject listing is already printed; these entries follow it,
+# grouped by submodule. A literal pathspec is mapped to a submodule when it
+# names the submodule itself or a path below it; a submodule no pathspec names
+# is skipped.
+function list_untracked_submodules() {
+
+  local mode="$1"
+  local cwd_rel="$2"
+  shift 2
+  local pathspecs=("$@")
+
+  local submodules status
+  submodules="$("$GIT_PROGRAM" -C "$LIST_WORK_TREE" submodule foreach --recursive --quiet 'printf "%s\n" "$displaypath"')"
+  status="$?"
+  [ "$status" = 0 ] || return "$status"
+
+  local sm spec rel sub_cwd overall=0
+  LIST_SUBMODULE_SCANNED=0
+  local -a specs=()
+  while IFS= read -r sm ; do
+    [ -z "$sm" ] && continue
+
+    # "-a" and a directory outside of the work tree leave cwd_rel empty:
+    # every submodule is in scope. Otherwise a submodule is listed when it
+    # is at or below the current directory, or contains it.
+    if [ -n "$cwd_rel" ] && [ "$sm" != "$cwd_rel" ] &&
+      [ "${sm#"$cwd_rel/"}" = "$sm" ] && [ "${cwd_rel#"$sm/"}" = "$cwd_rel" ] ; then
+      continue
+    fi
+
+    # a submodule containing the current directory is listed below it only,
+    # like a managed directory narrowed to the current directory
+    sub_cwd=""
+    if [ -n "$cwd_rel" ] && [ "${cwd_rel#"$sm/"}" != "$cwd_rel" ] ; then
+      sub_cwd="${cwd_rel#"$sm/"}"
+    fi
+
+    # map the literal pathspecs to paths relative to the submodule; a
+    # pathspec naming nothing in the submodule skips it
+    specs=()
+    if [ "${#pathspecs[@]}" -gt 0 ] ; then
+      for spec in "${pathspecs[@]}" ; do
+        case "$spec" in
+          :*) continue ;;
+        esac
+        if [ -n "$cwd_rel" ] ; then
+          rel="$cwd_rel/$spec"
+        else
+          rel="$spec"
+        fi
+        if [ "$rel" = "$sm" ] || [ "$rel" = "$sm/" ] ; then
+          specs+=(".")
+        elif [ "${rel#"$sm/"}" != "$rel" ] ; then
+          specs+=("${rel#"$sm/"}")
+        fi
+      done
+      [ "${#specs[@]}" -gt 0 ] || continue
+    fi
+
+    LIST_SUBMODULE_SCANNED=1
+    list_untracked_submodule "$mode" "$sm" "$sub_cwd" "${specs[@]}" || overall="$?"
+  done <<EOF
+$submodules
+EOF
+
+  return "$overall"
+
+}
+
+# Print the untracked files of one submodule. The paths are made relative to
+# the work tree and printed through list_print(), so the include, exclude and
+# level rules and the "-z", "-a" and current directory prefixes apply.
+function list_untracked_submodule() {
+
+  local mode="$1"
+  local sm="$2"
+  local sub_cwd="$3"
+  shift 3
+
+  local -a git_args=(-z --full-name --others)
+  [ "$mode" = "untrack" ] && git_args+=(--exclude-standard)
+
+  local path status
+  ( unset GIT_DIR GIT_WORK_TREE; "$GIT_PROGRAM" -C "$LIST_WORK_TREE/$sm" ls-files "${git_args[@]}" -- "$@" ) |
+    {
+      while IFS= read -r -d '' path ; do
+        # the current directory limits the listing, like for the
+        # superproject; "-a" leaves sub_cwd empty
+        if [ -n "$sub_cwd" ] && [ "$path" != "$sub_cwd" ] &&
+          [ "${path#"$sub_cwd/"}" = "$path" ] ; then
+          continue
+        fi
+        list_print "$sm/$path"
+      done
+    }
+  status=${PIPESTATUS[0]}
+
+  return "$status"
 
 }
 
@@ -1875,6 +2646,14 @@ function list_level_rule() {
 function list_unsupported_option() {
 
   echo_e "ERROR: unsupported option for 'yadm list --untrack': $1" >&2
+  echo_e "Only '-z', '-s', '--full-name' and pathspecs are supported." >&2
+  exit_with_hook 129
+
+}
+
+function list_submodule_unsupported_option() {
+
+  echo_e "ERROR: unsupported option for 'yadm list --submodule': $1" >&2
   echo_e "Only '-z', '--full-name' and pathspecs are supported." >&2
   exit_with_hook 129
 
@@ -2720,6 +3499,10 @@ function config_defaults() {
     debug "Writing the default of yadm.list.include to $YADM_CONFIG"
     config yadm.list.include "$YADM_LIST_INCLUDE_DEFAULT" >/dev/null 2>&1
   fi
+  if ! printf '%s' "$config_list" | grep -q '^yadm\.submodule\.recurse=' ; then
+    debug "Writing the default of yadm.submodule.recurse to $YADM_CONFIG"
+    config yadm.submodule.recurse true >/dev/null 2>&1
+  fi
 
   return 0
 
@@ -2740,6 +3523,8 @@ function configure_repo() {
 
   # possibly used later to ensure we're working on the yadm repo
   "$GIT_PROGRAM" config yadm.managed 'true'
+
+  configure_submodule_repo
 
 }
 

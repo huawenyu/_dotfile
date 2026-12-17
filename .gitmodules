@@ -1,0 +1,6 @@
+[submodule "zsh-local"]
+	path = .config/yadm/submodules/zsh-local
+	url = https://github.com/huawenyu/zsh-local.git
+[submodule "vim-mark"]
+	path = .local/share/nvim/lazy/vim-mark
+	url = https://github.com/huawenyu/vim-mark.git

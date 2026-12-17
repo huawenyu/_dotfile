@@ -4,3 +4,5 @@
 	homedirs = .config,.gemini
 	exclude = ssl,vimrc,Win,Do,.gemini
 	include = .claude-share/
+[yadm "submodule"]
+	recurse = true
