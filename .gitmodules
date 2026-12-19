@@ -4,3 +4,54 @@
 [submodule "vim-mark"]
 	path = .local/share/nvim/lazy/vim-mark
 	url = https://github.com/huawenyu/vim-mark.git
+[submodule "vim-autotest-syntax"]
+	path = .local/share/nvim/lazy/vim-autotest-syntax
+	url = https://github.com/huawenyu/vim-autotest-syntax.git
+[submodule "c-utils.vim"]
+	path = .local/share/nvim/lazy/c-utils.vim
+	url = https://github.com/huawenyu/c-utils.vim.git
+[submodule "vim-basic"]
+	path = .local/share/nvim/lazy/vim-basic
+	url = https://github.com/huawenyu/vim-basic.git
+[submodule "vimConfig"]
+	path = .local/share/nvim/lazy/vimConfig
+	url = https://github.com/huawenyu/vimConfig.git
+[submodule "vim-motion"]
+	path = .local/share/nvim/lazy/vim-motion
+	url = https://github.com/huawenyu/vim-motion.git
+[submodule "vim-signature"]
+	path = .local/share/nvim/lazy/vim-signature
+	url = https://github.com/huawenyu/vim-signature.git
+[submodule "vim-linux-coding-style"]
+	path = .local/share/nvim/lazy/vim-linux-coding-style
+	url = https://github.com/huawenyu/vim-linux-coding-style.git
+[submodule "VOoM"]
+	path = .local/share/nvim/lazy/VOoM
+	url = https://github.com/huawenyu/VOoM.git
+[submodule "vim-tabber"]
+	path = .local/share/nvim/lazy/vim-tabber
+	url = https://github.com/fweep/vim-tabber.git
+[submodule "vim-unimpaired"]
+	path = .local/share/nvim/lazy/vim-unimpaired
+	url = https://github.com/huawenyu/vim-unimpaired.git
+[submodule "vim-floaterm-repl"]
+	path = .local/share/nvim/lazy/vim-floaterm-repl
+	url = https://github.com/huawenyu/vim-floaterm-repl.git
+[submodule "nerdcommenter"]
+	path = .local/share/nvim/lazy/nerdcommenter
+	url = https://github.com/huawenyu/nerdcommenter.git
+[submodule "vim-windowswap"]
+	path = .local/share/nvim/lazy/vim-windowswap
+	url = https://github.com/huawenyu/vim-windowswap.git
+[submodule "jellybeans.vim"]
+	path = .local/share/nvim/lazy/jellybeans.vim
+	url = https://github.com/huawenyu/jellybeans.vim.git
+[submodule "asyncrun.vim"]
+	path = .local/share/nvim/lazy/asyncrun.vim
+	url = https://github.com/huawenyu/asyncrun.vim.git
+[submodule "tldr.nvim"]
+	path = .local/share/nvim/lazy/tldr.nvim
+	url = https://github.com/huawenyu/tldr.nvim.git
+[submodule "neogdb2.vim"]
+	path = .local/share/nvim/lazy/neogdb2.vim
+	url = https://github.com/huawenyu/neogdb2.vim.git

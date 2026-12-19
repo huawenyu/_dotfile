@@ -89,6 +89,12 @@ function main() {
 
   require_git
 
+  # "-h" alone is yadm's short help; with a command it is Git's help for
+  # that command, like "git -h <command>"
+  if [ "$#" -eq 1 ] && [ "$1" = "-h" ]; then
+    set -- help --short
+  fi
+
   # capture full command, for passing to hooks
   # the parameters will be space delimited and
   # spaces, tabs, and backslashes will be escaped
@@ -1408,6 +1414,15 @@ function absolute_commit_path() {
   fi
 }
 
+# Run a command with its standard output and error indented by two spaces.
+# The exit status of the command is returned.
+function indent_output() {
+
+  "$@" 2>&1 | sed 's/^./  &/'
+  return "${PIPESTATUS[0]}"
+
+}
+
 # Commit tracked changes in initialized submodules, deepest first, then the
 # superproject. Only a non-interactive commit with -m or -F is unambiguous
 # enough to repeat in every submodule.
@@ -1536,8 +1551,8 @@ function submodule_commit() {
         status="$?"
       else
         printf 'Submodule %s:\n' "$path"
-        (unset GIT_DIR GIT_WORK_TREE; "$GIT_PROGRAM" -C "$sm_dir" commit -a "${submodule_args[@]}") 2>&1 | sed 's/^./  &/'
-        status=${PIPESTATUS[0]}
+        (unset GIT_DIR GIT_WORK_TREE; indent_output "$GIT_PROGRAM" -C "$sm_dir" commit -a "${submodule_args[@]}")
+        status="$?"
       fi
       if [ "$status" -ne 0 ]; then
         echo_e "ERROR: failed to commit submodule $path" >&2
@@ -1561,8 +1576,8 @@ function submodule_commit() {
 
   if [ "$committed_submodule" = 1 ] && [ "$quiet" = 0 ]; then
     printf 'Superproject:\n'
-    "$GIT_PROGRAM" "${SUBMODULE_GIT_OPTS[@]}" commit "${submodule_args[@]}" 2>&1 | sed 's/^./  &/'
-    return "${PIPESTATUS[0]}"
+    indent_output "$GIT_PROGRAM" "${SUBMODULE_GIT_OPTS[@]}" commit "${submodule_args[@]}"
+    return "$?"
   fi
 
   "$GIT_PROGRAM" "${SUBMODULE_GIT_OPTS[@]}" commit "${submodule_args[@]}"
@@ -1591,11 +1606,17 @@ function push_command() {
     esac
   done
 
-  # The dry run of the superproject must also cover the submodules.
+  # The dry run and quiet mode of the superproject must also cover the
+  # submodules.
+  local quiet=0
   local -a submodule_args=()
   for arg in "$@"; do
     case "$arg" in
       --dry-run|-n) submodule_args+=(--dry-run) ;;
+      -q|--quiet)
+        quiet=1
+        submodule_args+=(--quiet)
+        ;;
     esac
   done
 
@@ -1604,7 +1625,7 @@ function push_command() {
   status="$?"
   [ "$status" = 0 ] || return "$status"
 
-  local path sm_dir
+  local path sm_dir pushed_submodule=0
   while IFS= read -r path; do
     [ -n "$path" ] || continue
     sm_dir="$YADM_WORK/$path"
@@ -1614,10 +1635,22 @@ function push_command() {
       continue
     fi
     debug "Pushing submodule $path"
-    (unset GIT_DIR GIT_WORK_TREE; "$GIT_PROGRAM" -C "$sm_dir" push "${submodule_args[@]}") || return "$?"
+    if [ "$quiet" = 1 ]; then
+      (unset GIT_DIR GIT_WORK_TREE; "$GIT_PROGRAM" -C "$sm_dir" push "${submodule_args[@]}") || return "$?"
+    else
+      printf 'Submodule %s:\n' "$path"
+      (unset GIT_DIR GIT_WORK_TREE; indent_output "$GIT_PROGRAM" -C "$sm_dir" push "${submodule_args[@]}") || return "$?"
+    fi
+    pushed_submodule=1
   done <<EOF
 $submodules
 EOF
+
+  if [ "$pushed_submodule" = 1 ] && [ "$quiet" = 0 ]; then
+    printf 'Superproject:\n'
+    indent_output "$GIT_PROGRAM" "${SUBMODULE_GIT_OPTS[@]}" -c push.recurseSubmodules=no -C "$YADM_WORK" push "$@"
+    return "$?"
+  fi
 
   "$GIT_PROGRAM" "${SUBMODULE_GIT_OPTS[@]}" -c push.recurseSubmodules=no -C "$YADM_WORK" push "$@"
   return "$?"
@@ -1626,6 +1659,29 @@ EOF
 
 # Add a path, prompting before turning an existing repository into a
 # submodule. Other add forms are passed to Git unchanged.
+# Print the physical path of a file or directory. The final component is
+# not resolved when it is a symlink, so a symlink is added where it lives.
+function add_absolute_path() {
+
+  local path="$1"
+  local dir base
+  if [ -d "$path" ] && [ ! -L "$path" ]; then
+    (cd "$path" 2>/dev/null && pwd -P)
+    return
+  fi
+  dir="${path%/*}"
+  base="${path##*/}"
+  [ "$dir" = "$path" ] && dir="."
+  [ -z "$dir" ] && dir="/"
+  dir="$(cd "$dir" 2>/dev/null && pwd -P)" || return
+  if [ "$dir" = "/" ]; then
+    printf '/%s\n' "$base"
+  else
+    printf '%s/%s\n' "$dir" "$base"
+  fi
+
+}
+
 function add_command() {
 
   local plain=1 arg
@@ -1643,13 +1699,64 @@ function add_command() {
   fi
 
   local -a git_args=()
-  local end_options=0 path answer abs top rel
-  for arg in "$@"; do
+  local -a add_options=()
+  local -a sub_repo_list=()
+  local -a sub_rel_list=()
+  local -a sm_abs_list=()
+  local -a done_repos=()
+  local -a rels=()
+  local end_options=0 answer abs top rel sm_rel sm_abs
+  local best_repo best_rel best_len
+  local status=0 repo i j
+  local has_super_path=0 after_dd=0
+  local cwd_phys
+  cwd_phys="$(pwd -P)"
+
+  # The work trees of the initialized submodules, so paths inside them can
+  # be added to their own repository.
+  while IFS= read -r sm_rel; do
+    [ -n "$sm_rel" ] || continue
+    sm_abs="$(cd "$YADM_WORK/$sm_rel" 2>/dev/null && pwd -P)"
+    [ -n "$sm_abs" ] && sm_abs_list+=("$sm_abs")
+  done < <("$GIT_PROGRAM" -C "$YADM_WORK" submodule foreach --recursive --quiet 'printf "%s\n" "$displaypath"' 2>/dev/null)
+
+  for arg in "$@" ; do
     if [ "$end_options" = 0 ]; then
       case "$arg" in
         --) end_options=1; git_args+=("$arg"); continue ;;
-        -*) git_args+=("$arg"); continue ;;
+        -*) git_args+=("$arg"); add_options+=("$arg"); continue ;;
       esac
+    fi
+
+    # A path strictly inside an initialized submodule belongs to that
+    # submodule's repository, not to the superproject.
+    abs="$(add_absolute_path "$arg")"
+    best_repo=""
+    best_rel=""
+    best_len=0
+    if [ -n "$abs" ]; then
+      for sm_abs in "${sm_abs_list[@]}"; do
+        if [ "$abs" != "$sm_abs" ] && [ "${abs#"$sm_abs"/}" != "$abs" ]; then
+          if [ "${#sm_abs}" -gt "$best_len" ]; then
+            best_repo="$sm_abs"
+            best_rel="${abs#"$sm_abs"/}"
+            best_len="${#sm_abs}"
+          fi
+        elif [ "$abs" = "$sm_abs" ] && [ "${#sm_abs}" -gt "$best_len" ]; then
+          # "." from within the submodule means its own repository; from
+          # outside, the submodule root is the gitlink of the superproject
+          if [ "$cwd_phys" = "$sm_abs" ] || [ "${cwd_phys#"$sm_abs"/}" != "$cwd_phys" ]; then
+            best_repo="$sm_abs"
+            best_rel="."
+            best_len="${#sm_abs}"
+          fi
+        fi
+      done
+    fi
+    if [ -n "$best_repo" ]; then
+      sub_repo_list+=("$best_repo")
+      sub_rel_list+=("$best_rel")
+      continue
     fi
 
     # A symlink to a repository is a symlink, not a submodule candidate.
@@ -1686,9 +1793,42 @@ function add_command() {
     esac
   done
 
-  if [ "${#git_args[@]}" -gt 0 ]; then
-    "$GIT_PROGRAM" "${SUBMODULE_GIT_OPTS[@]}" add "${git_args[@]}"
-    return "$?"
+  # Add the paths of each submodule to its own repository. The superproject
+  # only records the gitlink, which changes when the submodule is committed.
+  for i in "${!sub_repo_list[@]}"; do
+    repo="${sub_repo_list[$i]}"
+    for j in "${done_repos[@]}"; do
+      [ "$j" = "$repo" ] && continue 2
+    done
+    done_repos+=("$repo")
+    rels=()
+    for j in "${!sub_repo_list[@]}"; do
+      [ "${sub_repo_list[$j]}" = "$repo" ] && rels+=("${sub_rel_list[$j]}")
+    done
+    (unset GIT_DIR GIT_WORK_TREE; "$GIT_PROGRAM" -C "$repo" add "${add_options[@]}" -- "${rels[@]}")
+    status="$?"
+    [ "$status" -ne 0 ] && return "$status"
+  done
+
+  # Only run the superproject add when it has a path; options alone keep
+  # their previous behavior.
+  for arg in "${git_args[@]}"; do
+    if [ "$after_dd" = 1 ]; then
+      has_super_path=1
+      break
+    fi
+    case "$arg" in
+      --) after_dd=1 ;;
+      -*) ;;
+      *) has_super_path=1; break ;;
+    esac
+  done
+
+  if [ "$has_super_path" = 1 ] || [ "${#sub_repo_list[@]}" -eq 0 ]; then
+    if [ "${#git_args[@]}" -gt 0 ]; then
+      "$GIT_PROGRAM" "${SUBMODULE_GIT_OPTS[@]}" add "${git_args[@]}"
+      return "$?"
+    fi
   fi
   return 0
 }
@@ -1888,22 +2028,57 @@ function git_command() {
   return "$?"
 }
 
-function help() {
+# The options of "yadm list", grouped for the topic help. The fields are
+# separated by "|": group, name, description. An empty name continues the
+# previous option.
+function help_list_options() {
+
+  cat <<'EOF'
+filter|-a|All files from the work tree root
+set|--untrack|Untracked files, no ignored ones
+set|--untrack-all|Untracked files, incl. ignored
+submodules|--submodule|Submodule roots; with --untrack,
+submodules||their untracked files as well
+output|-z|NUL separated output
+filter|-s|No config block
+filter|-ss|No config/symlinks
+filter|-sss|No config/symlinks/home-dir dirs
+filter|-ssss|Same as -sss
+filter|-sssss|Same as -sss
+filter|--no-symlinks|No config/symlinks
+output|--full-name|Paths relative to work tree root
+EOF
+
+}
+
+# The list entry of the full help, built from help_list_options so the two
+# help views cannot diverge.
+function help_list_entry() {
+
+  local group name desc
+  printf '  yadm list [-a] [<path>...] - List tracked or untracked files\n'
+  while IFS='|' read -r group name desc; do
+    printf '                               %-13s %s\n' "$name" "$desc"
+  done < <(help_list_options)
+
+}
+
+function help_text() {
 
   # derive the Files: paths from the resolved paths, so that --yadm-dir,
   # --yadm-data and --yadm-repo (e.g. via the 'yadme' wrapper) are reflected
-  readonly help_dir="${YADM_DIR/$HOME/\$HOME}"
-  readonly help_data="${YADM_DATA/$HOME/\$HOME}"
-  readonly help_config="${YADM_CONFIG/$HOME/\$HOME}"
-  readonly help_encrypt="${YADM_ENCRYPT/$HOME/\$HOME}"
-  readonly help_bootstrap="${YADM_BOOTSTRAP/$HOME/\$HOME}"
-  readonly help_alt="${YADM_ALT/$HOME/\$HOME}"
-  readonly help_hooks="${YADM_HOOKS/$HOME/\$HOME}"
-  readonly help_repo="${YADM_REPO/$HOME/\$HOME}"
-  readonly help_archive="${YADM_ARCHIVE/$HOME/\$HOME}"
+  local help_dir="${YADM_DIR/$HOME/\$HOME}"
+  local help_data="${YADM_DATA/$HOME/\$HOME}"
+  local help_config="${YADM_CONFIG/$HOME/\$HOME}"
+  local help_encrypt="${YADM_ENCRYPT/$HOME/\$HOME}"
+  local help_bootstrap="${YADM_BOOTSTRAP/$HOME/\$HOME}"
+  local help_alt="${YADM_ALT/$HOME/\$HOME}"
+  local help_hooks="${YADM_HOOKS/$HOME/\$HOME}"
+  local help_repo="${YADM_REPO/$HOME/\$HOME}"
+  local help_archive="${YADM_ARCHIVE/$HOME/\$HOME}"
 
   # wide enough for the longest path ($HOME/.local/share/me-yadm/repo.git = 37)
-  readonly padding="                                     "
+  local padding="                                     "
 
   local msg
   IFS='' read -r -d '' msg << EOF
@@ -1947,15 +2122,7 @@ Commands:
                                yadm.submodule.recurse
                                                  Recurse into submodules for
                                                  Git commands; default true
-  yadm list [-a] [<path>...] - List tracked or untracked files
-                               -a            All files, home shown as ~/
-                               --untrack     Untracked files, no ignored ones
-                               --untrack-all Untracked files, with ignored ones
-                               --submodule   Submodule roots; with --untrack,
-                                             their untracked files as well
-                               -z            NUL separated output
-                               -s            No config block (with --untrack)
-                               --full-name   Paths relative to work tree root
+$(help_list_entry)
                                Tracked files come from the current directory,
                                untracked files from managed directories only.
                                Within the work tree, both are limited to the
@@ -1990,6 +2157,219 @@ Files:
 Use "man yadm" for complete documentation.
 EOF
   printf '%s\n' "$msg"
+
+}
+
+# One line description of a help topic.
+function help_topic_summary() {
+
+  case "$1" in
+    alt) echo "Create links for alternates" ;;
+    bootstrap) echo "Execute \$HOME/.config/yadm/bootstrap" ;;
+    clean) echo "Disabled (git clean)" ;;
+    clone) echo "Clone an existing repository" ;;
+    config) echo "Configure a setting" ;;
+    decrypt) echo "Decrypt files" ;;
+    encrypt) echo "Encrypt files" ;;
+    enter) echo "Run sub-shell with GIT variables set" ;;
+    git-crypt) echo "Run git-crypt commands for the yadm repo" ;;
+    help) echo "Show help for a command" ;;
+    init) echo "Initialize an empty repository" ;;
+    introspect) echo "Show internal information" ;;
+    list) echo "List tracked or untracked files" ;;
+    perms) echo "Fix perms for private files" ;;
+    transcrypt) echo "Run transcrypt commands for the yadm repo" ;;
+    upgrade) echo "Upgrade yadm" ;;
+    version) echo "Show version information" ;;
+    *) echo "" ;;
+  esac
+
+}
+
+# Print the one-line entry of a topic as it appears in the full help.
+# Return 1 when the topic has no entry.
+function help_topic_line() {
+
+  local topic="$1"
+  local line
+  while IFS= read -r line; do
+    case "$line" in
+      "  yadm $topic "*)
+        printf '%s\n' "$line"
+        return 0
+        ;;
+    esac
+  done < <(help_text)
+  return 1
+
+}
+
+# The concise help of "-h": one line per topic.
+function help_short() {
+
+  local topic
+  echo "Usage: yadm <command> [options...]"
+  echo
+  echo "Commands:"
+  for topic in alt bootstrap clean clone config decrypt encrypt enter git-crypt help init introspect list perms transcrypt upgrade version; do
+    if ! help_topic_line "$topic"; then
+      printf '  yadm %-23s - %s\n' "$topic" "$(help_topic_summary "$topic")"
+    fi
+  done
+  echo
+  echo "Any other Git command is passed through to git."
+  echo 'Use "yadm help <topic>" for detailed help, "yadm help" for full help.'
+
+}
+
+# The grouped help of "yadm help list".
+# The grouped help of "yadm help list".
+function help_list_topic() {
+
+  local group name desc g i
+  local -a groups=() names=() descs=()
+  while IFS='|' read -r group name desc; do
+    groups+=("$group")
+    names+=("$name")
+    descs+=("$desc")
+  done < <(help_list_options)
+
+  printf 'yadm list [-a] [<path>...] - List tracked or untracked files\n'
+  for g in set submodules filter output; do
+    printf '\n'
+    case "$g" in
+      set) printf 'Set:\n' ;;
+      submodules) printf 'Submodules:\n' ;;
+      filter) printf 'Filters:\n' ;;
+      output) printf 'Output:\n' ;;
+    esac
+    if [ "$g" = "set" ]; then
+      printf '    %-20s %s\n' "(default)" "Tracked files"
+    fi
+    for i in "${!groups[@]}" ; do
+      [ "${groups[$i]}" = "$g" ] || continue
+      name="${names[$i]}"
+      desc="${descs[$i]}"
+      if [ "$g" = "output" ] && [ "$name" = "-z" ]; then
+        desc="NUL separated output (for xargs -0)"
+      fi
+      if [ "$g" = "filter" ]; then
+        case "$name" in
+          -a)
+            printf '    %-20s %s\n' "$name" "$desc (usually \$HOME)"
+            printf '        %-24s %s\n' 'cwd=~/docs: guide.md' "shown"
+            printf '        %-24s %s\n' 'cwd=~/docs: ~/.zshrc' "shown only with -a"
+            printf '        With -a, the work tree root is used as the current directory;\n'
+            printf '        without it, only the current directory is listed. Untracked\n'
+            printf '        files come from managed directories only, expanded recursively.\n'
+            continue
+            ;;
+          -s)
+            printf '    %-20s %s\n' "$name" "$desc"
+            printf '        %-24s %s\n' ".config/yadm/config" "shown (the file itself)"
+            continue
+            ;;
+          -ss)
+            printf '    %-20s %s\n' "-ss, --no-symlinks" "$desc"
+            printf '        %-24s %s\n' "link-to-docs" "hidden"
+            printf '        %-24s %s\n' ".zshrc" "shown"
+            continue
+            ;;
+          -sss)
+            printf '    %-20s %s\n' "-sss, -ssss, -sssss" "$desc"
+            printf '        %-24s %s\n' ".config/" "hidden"
+            printf '        %-24s %s\n' ".gemini/" "hidden"
+            printf '        %-24s %s\n' "docs/guide.md" "shown"
+            continue
+            ;;
+          -ssss|-sssss|--no-symlinks)
+            continue
+            ;;
+        esac
+      fi
+      if [ -z "$name" ]; then
+        printf '                         %s\n' "$desc"
+      else
+        printf '    %-20s %s\n' "$name" "$desc"
+      fi
+    done
+  done
+  printf '\nUse "yadm help" for the full help.\n'
+
+}
+
+# Print the section of the full help belonging to one topic. The section is
+# re-indented, so the options and settings stay aligned.
+function help_topic() {
+
+  local topic="$1"
+  local summary line found=0 in_topic=0
+  local pad content
+  printf -v pad '%31s' ''
+
+  [ "$topic" = "git_crypt" ] && topic="git-crypt"
+  summary="$(help_topic_summary "$topic")"
+  if [ -z "$summary" ]; then
+    error_out "Unknown help topic: $1"
+  fi
+
+  # "list" has its own grouped help, "config" its old section; the other
+  # topics keep their one-line entry from the full help.
+  case "$topic" in
+    list)
+      help_list_topic
+      return
+      ;;
+    config) ;;
+    *)
+      if line="$(help_topic_line "$topic")"; then
+        printf '%s\n' "${line#  }"
+      else
+        printf 'yadm %s - %s\n' "$topic" "$summary"
+      fi
+      return
+      ;;
+  esac
+
+  while IFS= read -r line; do
+    if [ "$in_topic" = 0 ]; then
+      case "$line" in
+        "  yadm $topic "*)
+          in_topic=1
+          found=1
+          printf '%s\n\n' "${line#  }"
+          ;;
+      esac
+      continue
+    fi
+    case "$line" in
+      "  yadm "*) break ;;
+      "Files:"*) break ;;
+    esac
+    [ -z "$line" ] && { printf '\n'; continue; }
+    content="${line#"$pad"}"
+    printf '    %s\n' "$content"
+  done < <(help_text)
+
+  if [ "$found" = 0 ]; then
+    printf 'yadm %s - %s\n' "$topic" "$summary"
+  else
+    printf '\nUse "yadm help" for the full help.\n'
+  fi
+
+}
+
+function help() {
+
+  if [ "$#" -gt 0 ]; then
+    case "$1" in
+      --short) help_short ;;
+      *) help_topic "$1" ;;
+    esac
+    return
+  fi
+
+  help_text
   exit_with_hook 1
 
 }
@@ -2276,11 +2656,15 @@ function list_untracked() {
   local submodule="$2"
   shift 2
 
-  # in untracked mode only "-z", "-s", "--full-name", "--" and pathspecs are
-  # honored; any other option is rejected instead of silently changing the
-  # format of the output. "-s" hides the configuration block.
+  # in untracked mode only "-z", "-s", "-ss", "-sss", "--no-symlinks",
+  # "--full-name", "--" and pathspecs are honored; any other option is
+  # rejected instead of silently changing the format of the output. "-s"
+  # hides the configuration block, "-ss" the symbolic links, and "-sss" the
+  # symbolic links and the home-directory entries.
   local use_z=0
   local show_config=1
+  local no_symlinks=0
+  local no_home_dirs=0
   local full_name=0
   local pathspecs=()
   local terminator=0
@@ -2293,12 +2677,29 @@ function list_untracked() {
     case "$arg" in
       --) terminator=1 ;;
       -z) use_z=1 ;;
-      -s) show_config=0 ;;
+      -ss|--no-symlinks)
+        show_config=0
+        no_symlinks=1
+        ;;
+      -s*)
+        # "-s" hides the configuration, every additional "s" hides one
+        # more kind of entry, up to five; more are rejected
+        case "${arg#-}" in
+          *[^s]*) list_unsupported_option "$arg" ;;
+        esac
+        [ "${#arg}" -gt 6 ] && list_unsupported_option "$arg"
+        show_config=0
+        [ "${#arg}" -ge 3 ] && no_symlinks=1
+        [ "${#arg}" -ge 4 ] && no_home_dirs=1
+        ;;
       --full-name) full_name=1 ;;
       -*) list_unsupported_option "$arg" ;;
       *) pathspecs+=("$arg") ;;
     esac
   done
+
+  LIST_NO_SYMLINKS="$no_symlinks"
+  LIST_NO_HOME_DIRS="$no_home_dirs"
 
   # the results are compared byte by byte, like git sorts them
   local LC_ALL=C
@@ -2631,6 +3032,20 @@ function list_print() {
   local value="$1"
   local prefix included=0 excluded=0
 
+  # the home-directory entries and the symbolic links can be hidden
+  if [ "$LIST_NO_HOME_DIRS" = 1 ]; then
+    case "$value" in
+      */)
+        if list_is_level "${value%/}" ; then
+          return 0
+        fi
+        ;;
+    esac
+  fi
+  if [ "$LIST_NO_SYMLINKS" = 1 ] && [ -L "$LIST_WORK_TREE/$value" ]; then
+    return 0
+  fi
+
   # the included paths have priority over the excluded ones
   for prefix in "${LIST_INCLUDE[@]}" ; do
     if [[ "$value" == "$prefix"* ]] ; then
@@ -2750,7 +3165,8 @@ function list_level_rule() {
 function list_unsupported_option() {
 
   echo_e "ERROR: unsupported option for 'yadm list --untrack': $1" >&2
-  echo_e "Only '-z', '-s', '--full-name' and pathspecs are supported." >&2
+  echo_e "Only '-z', '-s' through '-sssss', '--no-symlinks', '--full-name'" >&2
+  echo_e "and pathspecs are supported." >&2
   exit_with_hook 129
 
 }

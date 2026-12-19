@@ -55,7 +55,7 @@ me completion zsh    # Print zsh completion script
 ```
 me              # Top-level commands
 ├── doc         # The me-family reference: layout, API, how to add one
-├── ai          # AI helpers (log)
+├── ai          # AI helpers (log, plan)
 ├── clang       # Clang-related helpers
 ├── fgt         # FortiGate tools (addr2line, build, conf, craddr, eco, pcap)
 ├── git         # Git helpers (add)
