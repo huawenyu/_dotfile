@@ -81,6 +81,11 @@ USE_CYGPATH=0
 # flag when something may have changes (which prompts auto actions to be performed)
 CHANGES_POSSIBLE=0
 
+# progress display for recursive submodule operations; YADM_PROGRESS=1/0
+# forces it on/off, otherwise it is shown only on a terminal
+PROGRESS_ENABLED="${YADM_PROGRESS:-}"
+PROGRESS_LAST=0
+
 # flag when a bootstrap should be performed after cloning
 # 0: skip auto_bootstrap, 1: ask, 2: perform bootstrap, 3: prevent bootstrap
 DO_BOOTSTRAP=0
@@ -113,7 +118,7 @@ function main() {
 
   # parse command line arguments
   local retval=0
-  internal_commands="^(alt|bootstrap|clean|clone|config|decrypt|encrypt|enter|git-crypt|help|--help|init|introspect|list|perms|transcrypt|upgrade|version|--version)$"
+  internal_commands="^(alt|bootstrap|clean|clone|config|decrypt|encrypt|enter|git-crypt|help|--help|init|introspect|list|perms|remove|transcrypt|upgrade|version|--version)$"
   if [ -z "$*" ] ; then
     # no argumnts will result in help()
     help
@@ -1423,6 +1428,102 @@ function indent_output() {
 
 }
 
+# Is the progress display enabled? It is on for a terminal unless
+# YADM_PROGRESS forces it off.
+function progress_enabled() {
+
+  case "$PROGRESS_ENABLED" in
+    1|true|yes|on) return 0 ;;
+    0|false|no|off) return 1 ;;
+  esac
+  [ -t 2 ]
+
+}
+
+# Draw a one-line progress bar on stderr:
+# Submodules: [####------] 2/5 short-name. The name is shortened to its last
+# path component, and the line stays below 80 columns. Nothing is printed when
+# the display is disabled.
+function progress_bar() {
+
+  local current="$1" total="$2" name="$3"
+  progress_enabled || return 0
+  [ "$total" -gt 0 ] || return 0
+
+  local short="${name##*/}"
+  [ -n "$short" ] || short="$name"
+  if [ "${#short}" -gt 24 ]; then
+    short="${short:0:21}..."
+  fi
+
+  local width=20 filled empty fill_str bar_str line pad
+  filled=$((width * current / total))
+  [ "$filled" -gt "$width" ] && filled="$width"
+  empty=$((width - filled))
+  printf -v fill_str '%*s' "$filled" ''
+  printf -v bar_str '%*s' "$empty" ''
+  printf -v line 'Submodules: [%s%s] %d/%d %s' "${fill_str// /#}" "${bar_str// /-}" "$current" "$total" "$short"
+
+  # pad over the previous, longer line instead of using terminal escapes
+  pad=""
+  if [ "${#line}" -lt "$PROGRESS_LAST" ]; then
+    printf -v pad '%*s' $((PROGRESS_LAST - ${#line})) ''
+  fi
+  printf '\r%s%s' "$line" "$pad" >&2
+  PROGRESS_LAST="${#line}"
+
+}
+
+# Erase the progress line, so subsequent output starts on a clean line.
+function progress_clear() {
+
+  [ "$PROGRESS_LAST" -gt 0 ] || return 0
+  printf '\r%*s\r' "$PROGRESS_LAST" '' >&2
+  PROGRESS_LAST=0
+
+}
+
+# Report the position of a failed submodule operation. The line is always
+# printed; it is red when stderr is a terminal.
+function progress_fail() {
+
+  local current="$1" total="$2" name="$3"
+  local short="${name##*/}"
+  [ -n "$short" ] || short="$name"
+  if [ "${#short}" -gt 24 ]; then
+    short="${short:0:21}..."
+  fi
+  local line
+  printf -v line 'Submodules: %d/%d %s FAILED' "$current" "$total" "$short"
+  if [ -t 2 ]; then
+    printf '\033[31m%s\033[0m\n' "$line" >&2
+  else
+    printf '%s\n' "$line" >&2
+  fi
+  PROGRESS_LAST=0
+
+}
+
+# Suggest how to unregister a submodule after a failed operation. The work
+# tree is kept, so the command is safe to copy.
+function submodule_remove_hint() {
+
+  local path="$1"
+  local home="${HOME%/}" work="${YADM_WORK%/}"
+  [ -n "$home" ] || home="/"
+  [ -n "$work" ] || work="/"
+  printf 'To remove this submodule from yadm (files stay in place), mannually run:\n' >&2
+  if [ "$work" = "$home" ]; then
+    # keep the tilde unescaped so the shell expands it
+    printf '  yadm remove ~/%q\n' "$path" >&2
+  elif [ "$work" = "/" ]; then
+    printf '  yadm remove /%q\n' "$path" >&2
+  else
+    printf '  yadm remove %q\n' "$work/$path" >&2
+  fi
+
+}
+
 # Commit tracked changes in initialized submodules, deepest first, then the
 # superproject. Only a non-interactive commit with -m or -F is unambiguous
 # enough to repeat in every submodule.
@@ -1539,8 +1640,10 @@ function submodule_commit() {
     reversed+=("${submodules[$j]}")
   done
 
-  local sm_dir committed_submodule=0
+  local sm_dir committed_submodule=0 current=0 total="${#reversed[@]}"
   for path in "${reversed[@]}"; do
+    current=$((current + 1))
+    [ "$quiet" = 1 ] || progress_bar "$current" "$total" "$path"
     sm_dir="$YADM_WORK/$path"
     [ -d "$sm_dir" ] || continue
     if ! (unset GIT_DIR GIT_WORK_TREE; "$GIT_PROGRAM" -C "$sm_dir" diff --quiet) ||
@@ -1550,18 +1653,23 @@ function submodule_commit() {
         (unset GIT_DIR GIT_WORK_TREE; "$GIT_PROGRAM" -C "$sm_dir" commit -a "${submodule_args[@]}")
         status="$?"
       else
+        progress_clear
         printf 'Submodule %s:\n' "$path"
         (unset GIT_DIR GIT_WORK_TREE; indent_output "$GIT_PROGRAM" -C "$sm_dir" commit -a "${submodule_args[@]}")
         status="$?"
       fi
       if [ "$status" -ne 0 ]; then
+        progress_clear
+        progress_fail "$current" "$total" "$path"
         echo_e "ERROR: failed to commit submodule $path" >&2
         echo "Earlier submodule commits may already exist; the superproject was not committed." >&2
+        submodule_remove_hint "$path"
         return 1
       fi
       committed_submodule=1
     fi
   done
+  progress_clear
 
   # Stage the gitlinks of the top-level submodules. Nested gitlinks have
   # already been staged by the deepest-first "commit -a" above.
@@ -1582,6 +1690,22 @@ function submodule_commit() {
 
   "$GIT_PROGRAM" "${SUBMODULE_GIT_OPTS[@]}" commit "${submodule_args[@]}"
   return "$?"
+}
+
+# Return 0 when the output of a successful "git push" reports no ref update.
+# A no-op push prints "Everything up-to-date"; verbose and dry-run forms may
+# add the remote header and "[up to date]" lines.
+function push_output_is_noop() {
+
+  local output="$1" line
+  while IFS= read -r line; do
+    case "$line" in
+      ''|'Everything up-to-date'|'Pushing to '*|'To '*|'updating local tracking ref '*|' = [up to date]'*) ;;
+      *) return 1 ;;
+    esac
+  done <<< "$output"
+  return 0
+
 }
 
 # Push the superproject and its initialized submodules. Git's own submodule
@@ -1625,9 +1749,16 @@ function push_command() {
   status="$?"
   [ "$status" = 0 ] || return "$status"
 
-  local path sm_dir pushed_submodule=0
+  local total=0
+  while IFS= read -r path; do
+    [ -n "$path" ] && total=$((total + 1))
+  done <<< "$submodules"
+
+  local path sm_dir submodule_shown=0 output push_status current=0
   while IFS= read -r path; do
     [ -n "$path" ] || continue
+    current=$((current + 1))
+    [ "$quiet" = 1 ] || progress_bar "$current" "$total" "$path"
     sm_dir="$YADM_WORK/$path"
     [ -d "$sm_dir" ] || continue
     if ! (unset GIT_DIR GIT_WORK_TREE; "$GIT_PROGRAM" -C "$sm_dir" rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' >/dev/null 2>&1); then
@@ -1636,17 +1767,38 @@ function push_command() {
     fi
     debug "Pushing submodule $path"
     if [ "$quiet" = 1 ]; then
-      (unset GIT_DIR GIT_WORK_TREE; "$GIT_PROGRAM" -C "$sm_dir" push "${submodule_args[@]}") || return "$?"
-    else
-      printf 'Submodule %s:\n' "$path"
-      (unset GIT_DIR GIT_WORK_TREE; indent_output "$GIT_PROGRAM" -C "$sm_dir" push "${submodule_args[@]}") || return "$?"
+      (unset GIT_DIR GIT_WORK_TREE; "$GIT_PROGRAM" -C "$sm_dir" push "${submodule_args[@]}")
+      push_status="$?"
+      if [ "$push_status" -ne 0 ]; then
+        progress_fail "$current" "$total" "$path"
+        submodule_remove_hint "$path"
+        return "$push_status"
+      fi
+      continue
     fi
-    pushed_submodule=1
+    # Capture the output so a submodule with nothing to push stays quiet.
+    output="$(unset GIT_DIR GIT_WORK_TREE; "$GIT_PROGRAM" -C "$sm_dir" push "${submodule_args[@]}" 2>&1)"
+    push_status="$?"
+    if [ "$push_status" -ne 0 ]; then
+      progress_clear
+      progress_fail "$current" "$total" "$path"
+      printf 'Submodule %s:\n' "$path"
+      [ -z "$output" ] || printf '%s\n' "$output" | sed 's/^./  &/'
+      submodule_remove_hint "$path"
+      return "$push_status"
+    fi
+    if ! push_output_is_noop "$output"; then
+      progress_clear
+      printf 'Submodule %s:\n' "$path"
+      printf '%s\n' "$output" | sed 's/^./  &/'
+      submodule_shown=1
+    fi
   done <<EOF
 $submodules
 EOF
+  progress_clear
 
-  if [ "$pushed_submodule" = 1 ] && [ "$quiet" = 0 ]; then
+  if [ "$submodule_shown" = 1 ] && [ "$quiet" = 0 ]; then
     printf 'Superproject:\n'
     indent_output "$GIT_PROGRAM" "${SUBMODULE_GIT_OPTS[@]}" -c push.recurseSubmodules=no -C "$YADM_WORK" push "$@"
     return "$?"
@@ -1971,6 +2123,324 @@ function submodule_add_nested() {
   return 0
 }
 
+# Print the mode of the exact index entry of a work tree relative path.
+function remove_index_mode() {
+
+  local rel="$1" entry mode entry_path
+  while IFS= read -r -d '' entry; do
+    mode="${entry%% *}"
+    entry_path="${entry#*$'\t'}"
+    if [ "$entry_path" = "$rel" ]; then
+      printf '%s\n' "$mode"
+      return 0
+    fi
+  done < <("$GIT_PROGRAM" --literal-pathspecs -C "$YADM_WORK" ls-files --stage -z -- "$rel")
+  return 1
+
+}
+
+# Resolve a remove() argument to an absolute path. A relative path is taken
+# from the caller's directory when it exists there (or starts with ./ or ../),
+# otherwise from the work tree. The final component is not resolved when it is
+# a symbolic link.
+function remove_absolute_path() {
+
+  local path="$1"
+  case "$path" in
+    /*) add_absolute_path "$path" ;;
+    ./*|../*) add_absolute_path "$PWD/$path" ;;
+    *)
+      if [ -e "$PWD/$path" ] || [ -L "$PWD/$path" ]; then
+        add_absolute_path "$PWD/$path"
+      else
+        add_absolute_path "$YADM_WORK/$path"
+      fi
+      ;;
+  esac
+
+}
+
+# Print an absolute path relative to the work tree, or return 1 when it is
+# outside. Both the logical and the physical work tree paths are accepted.
+function remove_relative_path() {
+
+  local abs="$1" work="$YADM_WORK" work_phys
+  [ "$work" = "/" ] || work="${work%/}"
+  work_phys="$(cd "$work" 2>/dev/null && pwd -P)"
+
+  if [ "$work" = "/" ]; then
+    [ "$abs" = "/" ] && { printf '.\n'; return 0; }
+    printf '%s\n' "${abs#/}"
+    return 0
+  fi
+
+  case "$abs" in
+    "$work") printf '.\n'; return 0 ;;
+    "$work"/*) printf '%s\n' "${abs#"$work"/}"; return 0 ;;
+  esac
+  if [ -n "$work_phys" ] && [ "$work_phys" != "$work" ]; then
+    case "$abs" in
+      "$work_phys") printf '.\n'; return 0 ;;
+      "$work_phys"/*) printf '%s\n' "${abs#"$work_phys"/}"; return 0 ;;
+    esac
+  fi
+  return 1
+
+}
+
+# Fill REMOVE_NAMES with the names of the submodule sections whose configured
+# path is exactly the given work tree relative path. The first argument is a
+# config file, or empty for the yadm repository configuration.
+function remove_names_by_path() {
+
+  local file="$1" path="$2" line key value name
+  REMOVE_NAMES=()
+  if [ -n "$file" ]; then
+    [ -f "$file" ] || return 0
+    while IFS= read -r line; do
+      case "$line" in
+        *' '*) key="${line%% *}"; value="${line#* }" ;;
+        *) key="$line"; value="" ;;
+      esac
+      [ "$value" = "$path" ] || continue
+      case "$key" in
+        submodule.*.path)
+          name="${key#submodule.}"
+          name="${name%.path}"
+          REMOVE_NAMES+=("$name")
+          ;;
+      esac
+    done < <("$GIT_PROGRAM" config --file "$file" --get-regexp '^submodule\..*\.path$' 2>/dev/null)
+  else
+    while IFS= read -r line; do
+      case "$line" in
+        *' '*) key="${line%% *}"; value="${line#* }" ;;
+        *) key="$line"; value="" ;;
+      esac
+      [ "$value" = "$path" ] || continue
+      case "$key" in
+        submodule.*.path)
+          name="${key#submodule.}"
+          name="${name%.path}"
+          REMOVE_NAMES+=("$name")
+          ;;
+      esac
+    done < <("$GIT_PROGRAM" config --get-regexp '^submodule\..*\.path$' 2>/dev/null)
+  fi
+  return 0
+
+}
+
+# Remove the yadm-managed alternate links of a submodule: the tracked symlinks
+# below $YADM_ALT which point into the submodule, and their targets. Regular
+# files and directories are never removed.
+function remove_submodule_alternates() {
+
+  local rel="$1" sub_phys="$2"
+  [ -n "$sub_phys" ] || return 0
+
+  local alt_root="$YADM_ALT"
+  case "$alt_root" in
+    "$YADM_WORK") alt_root="." ;;
+    "$YADM_WORK"/*) alt_root="${alt_root#"$YADM_WORK"/}" ;;
+    *) return 0 ;;
+  esac
+
+  local entry src src_phys tgt_phys
+  local tgt conditions
+  while IFS= read -r -d '' entry; do
+    src="$YADM_WORK/$entry"
+    # only a directory symlink can be a managed submodule link
+    [ -L "$src" ] || continue
+    [ -d "$src" ] || continue
+    src_phys="$(cd "$src" 2>/dev/null && pwd -P)"
+    [ -n "$src_phys" ] || continue
+    case "$src_phys" in
+      "$sub_phys"|"$sub_phys"/*) ;;
+      *) continue ;;
+    esac
+
+    # alt_resolve() gives the target of the alternate
+    alt_resolve "$src"
+    if [ -L "$tgt" ] && [ -d "$tgt" ]; then
+      tgt_phys="$(cd "$tgt" 2>/dev/null && pwd -P)"
+      case "$tgt_phys" in
+        "$sub_phys"|"$sub_phys"/*) rm -f "$tgt" ;;
+      esac
+    fi
+
+    # remove the alternate source from the index and the filesystem
+    "$GIT_PROGRAM" --literal-pathspecs -C "$YADM_WORK" rm -f -- "$entry" >/dev/null 2>&1
+  done < <("$GIT_PROGRAM" --literal-pathspecs -C "$YADM_WORK" ls-files -z -- "$alt_root")
+  return 0
+
+}
+
+# Remove a submodule from yadm without touching its work tree or repository.
+function remove_submodule() {
+
+  local rel="$1"
+  if [ "$FORCE" != "YES" ]; then
+    printf 'Remove submodule %s from yadm (files stay in place)? [y/N] ' "$rel"
+    local answer=
+    read -r answer
+    case "$answer" in
+      y|Y|yes|YES|Yes) ;;
+      *)
+        echo "Not removing $rel."
+        return 0
+        ;;
+    esac
+  fi
+
+  # The physical root is used to recognize the submodule's alternate links.
+  local sub_phys=""
+  if [ -d "$YADM_WORK/$rel" ]; then
+    sub_phys="$(cd "$YADM_WORK/$rel" 2>/dev/null && pwd -P)"
+  fi
+  [ -n "$sub_phys" ] || sub_phys="$(add_absolute_path "$YADM_WORK/$rel")"
+
+  # Drop the gitlink only; never use git rm or git submodule deinit, which
+  # would touch the submodule work tree.
+  "$GIT_PROGRAM" --literal-pathspecs -C "$YADM_WORK" update-index --force-remove -- "$rel" || return "$?"
+
+  # Remove the matching .gitmodules section. The file itself is removed when
+  # it becomes empty, instead of leaving a useless tracked file.
+  local -a gm_names=()
+  remove_names_by_path "$YADM_WORK/.gitmodules" "$rel"
+  gm_names=("${REMOVE_NAMES[@]}")
+  if [ "${#gm_names[@]}" -gt 0 ]; then
+    local name
+    for name in "${gm_names[@]}"; do
+      "$GIT_PROGRAM" config --file "$YADM_WORK/.gitmodules" --remove-section "submodule.$name" 2>/dev/null
+    done
+    if [ -f "$YADM_WORK/.gitmodules" ]; then
+      if [ ! -s "$YADM_WORK/.gitmodules" ]; then
+        if "$GIT_PROGRAM" --literal-pathspecs -C "$YADM_WORK" ls-files --error-unmatch -- .gitmodules >/dev/null 2>&1; then
+          "$GIT_PROGRAM" --literal-pathspecs -C "$YADM_WORK" rm -f -- .gitmodules >/dev/null
+        else
+          rm -f "$YADM_WORK/.gitmodules"
+        fi
+      else
+        "$GIT_PROGRAM" --literal-pathspecs -C "$YADM_WORK" add -- .gitmodules
+      fi
+    fi
+  fi
+
+  # Remove the matching section from the repository configuration, using the
+  # names found in .gitmodules and any section whose path matches.
+  local -a repo_names=() all_names=()
+  remove_names_by_path "" "$rel"
+  repo_names=("${REMOVE_NAMES[@]}")
+  local name
+  for name in "${gm_names[@]}" "${repo_names[@]}"; do
+    [ -n "$name" ] || continue
+    if ! in_list "$name" "${all_names[@]}"; then
+      all_names+=("$name")
+    fi
+  done
+  for name in "${all_names[@]}"; do
+    "$GIT_PROGRAM" config --remove-section "submodule.$name" 2>/dev/null
+  done
+
+  remove_submodule_alternates "$rel" "$sub_phys"
+
+  CHANGES_POSSIBLE=1
+  return 0
+
+}
+
+# Stop tracking a path while keeping its files. Ordinary files, symbolic links
+# and directories are untracked; a submodule loses its yadm registration,
+# metadata and managed alternate links, but its work tree and repository stay.
+function remove() {
+
+  require_repo
+
+  local -a args=("$@")
+  local have_dd=0
+  if [ "${#args[@]}" -gt 0 ] && [ "${args[0]}" = "--" ]; then
+    have_dd=1
+    args=("${args[@]:1}")
+  fi
+  if [ "${#args[@]}" -ne 1 ]; then
+    error_out "Usage: yadm remove [--] <path>"
+  fi
+  local path="${args[0]}"
+  if [ "$have_dd" = 0 ]; then
+    case "$path" in
+      -*) error_out "Unknown option: $path\nUse '--' before a path beginning with '-'." ;;
+    esac
+  fi
+  [ -n "$path" ] || error_out "You must specify a path to remove."
+
+  local abs
+  abs="$(remove_absolute_path "$path")"
+  [ -n "$abs" ] || error_out "Cannot resolve path: $path"
+
+  local rel
+  rel="$(remove_relative_path "$abs")" || error_out "Path is outside the work tree: $path"
+
+  # Classify the exact index entry. A directory is recognized by the entries
+  # below it, and a gitlink below an ordinary directory makes it a container
+  # of submodules, which must be removed individually.
+  local exact_mode="" has_entries=0 entry mode entry_path
+  local -a sub_paths=()
+  while IFS= read -r -d '' entry; do
+    has_entries=1
+    mode="${entry%% *}"
+    entry_path="${entry#*$'\t'}"
+    if [ "$entry_path" = "$rel" ]; then
+      exact_mode="$mode"
+    elif [ "$mode" = "160000" ]; then
+      sub_paths+=("$entry_path")
+    fi
+  done < <("$GIT_PROGRAM" --literal-pathspecs -C "$YADM_WORK" ls-files --stage -z -- "$rel")
+
+  if [ "$exact_mode" = "160000" ]; then
+    remove_submodule "$rel"
+    return "$?"
+  fi
+
+  if [ -n "$exact_mode" ]; then
+    # an ordinary tracked file or symbolic link
+    "$GIT_PROGRAM" --literal-pathspecs -C "$YADM_WORK" rm -r --cached -f -- "$rel" || return "$?"
+    CHANGES_POSSIBLE=1
+    return 0
+  fi
+
+  if [ "$has_entries" = 1 ]; then
+    if [ "${#sub_paths[@]}" -gt 0 ]; then
+      echo_e "ERROR: '$rel' contains submodule(s): ${sub_paths[*]}" >&2
+      echo "Remove each submodule individually with 'yadm remove <submodule>'." >&2
+      return 1
+    fi
+    "$GIT_PROGRAM" --literal-pathspecs -C "$YADM_WORK" rm -r --cached -f -- "$rel" || return "$?"
+    CHANGES_POSSIBLE=1
+    return 0
+  fi
+
+  # Nothing is tracked at the path. The target of a case-2 alternate is an
+  # untracked symbolic link to the real submodule; map it back to the gitlink.
+  if [ -L "$abs" ]; then
+    local phys rel_phys phys_mode
+    phys="$(cd "$abs" 2>/dev/null && pwd -P)"
+    if [ -n "$phys" ]; then
+      rel_phys="$(remove_relative_path "$phys")" || rel_phys=""
+      if [ -n "$rel_phys" ] && [ "$rel_phys" != "$rel" ]; then
+        phys_mode="$(remove_index_mode "$rel_phys")"
+        if [ "$phys_mode" = "160000" ]; then
+          remove_submodule "$rel_phys"
+          return "$?"
+        fi
+      fi
+    fi
+  fi
+
+  error_out "Path is not tracked by yadm: $path"
+
+}
+
 function git_command() {
 
   require_repo
@@ -2139,6 +2609,7 @@ $(help_list_entry)
   yadm encrypt               - Encrypt files
   yadm decrypt [-l]          - Decrypt files
   yadm perms                 - Fix perms for private files
+  yadm remove <path>         - Stop tracking a path, keep its files
   yadm enter [COMMAND]       - Run sub-shell with GIT variables set
   yadm git-crypt [OPTIONS]   - Run git-crypt commands for the yadm repo
   yadm transcrypt [OPTIONS]  - Run transcrypt commands for the yadm repo
@@ -2178,6 +2649,7 @@ function help_topic_summary() {
     introspect) echo "Show internal information" ;;
     list) echo "List tracked or untracked files" ;;
     perms) echo "Fix perms for private files" ;;
+    remove) echo "Stop tracking a path, keep its files" ;;
     transcrypt) echo "Run transcrypt commands for the yadm repo" ;;
     upgrade) echo "Upgrade yadm" ;;
     version) echo "Show version information" ;;
@@ -2211,7 +2683,7 @@ function help_short() {
   echo "Usage: yadm <command> [options...]"
   echo
   echo "Commands:"
-  for topic in alt bootstrap clean clone config decrypt encrypt enter git-crypt help init introspect list perms transcrypt upgrade version; do
+  for topic in alt bootstrap clean clone config decrypt encrypt enter git-crypt help init introspect list perms remove transcrypt upgrade version; do
     if ! help_topic_line "$topic"; then
       printf '  yadm %-23s - %s\n' "$topic" "$(help_topic_summary "$topic")"
     fi
@@ -2423,6 +2895,7 @@ init
 introspect
 list
 perms
+remove
 transcrypt
 upgrade
 version

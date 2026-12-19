@@ -28,9 +28,6 @@
 [submodule "VOoM"]
 	path = .local/share/nvim/lazy/VOoM
 	url = https://github.com/huawenyu/VOoM.git
-[submodule "vim-tabber"]
-	path = .local/share/nvim/lazy/vim-tabber
-	url = https://github.com/fweep/vim-tabber.git
 [submodule "vim-unimpaired"]
 	path = .local/share/nvim/lazy/vim-unimpaired
 	url = https://github.com/huawenyu/vim-unimpaired.git
