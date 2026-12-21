@@ -1706,6 +1706,90 @@ function push_output_is_noop() {
 
 }
 
+# Clone registered submodules whose work tree is not initialized yet.
+# Existing submodules are left untouched.
+function submodule_init_missing() {
+
+  local line path
+  while IFS= read -r line; do
+    case "$line" in
+      -*) ;;
+      *) continue ;;
+    esac
+    line="${line#-}"
+    path="${line#* }"
+    [ -n "$path" ] || continue
+    debug "Initializing submodule $path"
+    "$GIT_PROGRAM" "${SUBMODULE_GIT_OPTS[@]}" -C "$YADM_WORK" submodule update --init --recursive -- "$path" || return "$?"
+  done < <("$GIT_PROGRAM" "${SUBMODULE_GIT_OPTS[@]}" -C "$YADM_WORK" submodule status --recursive 2>/dev/null)
+  return 0
+
+}
+
+# Run a read-only Git command against a submodule, or against the yadm
+# repository when the second argument is "yadm".
+function push_repo_git() {
+
+  local dir="$1" use_yadm="$2"
+  shift 2
+  if [ "$use_yadm" = "yadm" ]; then
+    "$GIT_PROGRAM" --git-dir="$YADM_REPO" "$@"
+  else
+    (unset GIT_DIR GIT_WORK_TREE; "$GIT_PROGRAM" -C "$dir" "$@")
+  fi
+
+}
+
+# Return 0 when the current branch has commits its upstream lacks, or when
+# the check cannot be made; return 1 when it is certainly up to date.
+function push_needed() {
+
+  local dir="$1" use_yadm="${2:-}" counts
+  counts="$(push_repo_git "$dir" "$use_yadm" rev-list --count '@{upstream}..HEAD' 2>/dev/null)"
+  [ -n "$counts" ] || return 0
+  [ "$counts" -gt 0 ]
+
+}
+
+# Return 0 when the local ahead check is valid for the default push of the
+# current branch. Custom refspecs, mirrors and tag following need the real
+# git push.
+function push_local_check_safe() {
+
+  local dir="$1" use_yadm="${2:-}" value
+  value="$(push_repo_git "$dir" "$use_yadm" config --get-regexp '^remote\..*\.(push|mirror)$' 2>/dev/null)"
+  [ -n "$value" ] && return 1
+  value="$(push_repo_git "$dir" "$use_yadm" config --bool --get push.followTags 2>/dev/null)"
+  [ "$value" = "true" ] && return 1
+  value="$(push_repo_git "$dir" "$use_yadm" config --get-all push.default 2>/dev/null)"
+  case "$value" in
+    ''|simple|current|upstream) return 0 ;;
+    *) return 1 ;;
+  esac
+
+}
+
+# Return 0 when the superproject push arguments cannot select other refs
+# than the default push of the current branch.
+function push_args_plain() {
+
+  local arg
+  while [ "$#" -gt 0 ]; do
+    arg="$1"
+    case "$arg" in
+      --tags|--all|--mirror|--delete|--follow-tags|--repo|--repo=*) return 1 ;;
+      -o|--push-option|--receive-pack|--exec) shift ;;
+      --push-option=*|--receive-pack=*|--exec=*) ;;
+      --) return 1 ;;
+      -*) ;;
+      *) return 1 ;;
+    esac
+    shift
+  done
+  return 0
+
+}
+
 # Push the superproject and its initialized submodules. Git's own submodule
 # recursion passes the superproject refspec to every submodule, which fails
 # when their branch names differ. Push each submodule with its own upstream
@@ -1728,6 +1812,9 @@ function push_command() {
     esac
   done
 
+  # Clone registered submodules that have not been initialized yet.
+  submodule_init_missing || return "$?"
+
   # The dry run and quiet mode of the superproject must also cover the
   # submodules.
   local quiet=0
@@ -1747,22 +1834,31 @@ function push_command() {
   status="$?"
   [ "$status" = 0 ] || return "$status"
 
-  local total=0
-  while IFS= read -r path; do
-    [ -n "$path" ] && total=$((total + 1))
-  done <<< "$submodules"
-
-  local path sm_dir submodule_shown=0 output push_status current=0
+  # Only the submodules with something to push are processed, so an
+  # up-to-date submodule costs no network call and no progress line.
+  local -a push_paths=()
+  local path sm_dir
   while IFS= read -r path; do
     [ -n "$path" ] || continue
-    current=$((current + 1))
-    [ "$quiet" = 1 ] || progress_bar "$current" "$total" "$path"
     sm_dir="$YADM_WORK/$path"
     [ -d "$sm_dir" ] || continue
     if ! (unset GIT_DIR GIT_WORK_TREE; "$GIT_PROGRAM" -C "$sm_dir" rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' >/dev/null 2>&1); then
       debug "Skipping submodule $path: no upstream branch"
       continue
     fi
+    if push_local_check_safe "$sm_dir" && ! push_needed "$sm_dir"; then
+      debug "Skipping submodule $path: nothing to push"
+      continue
+    fi
+    push_paths+=("$path")
+  done <<< "$submodules"
+
+  local total="${#push_paths[@]}"
+  local submodule_shown=0 output push_status current=0
+  for path in "${push_paths[@]}"; do
+    current=$((current + 1))
+    [ "$quiet" = 1 ] || progress_bar "$current" "$total" "$path"
+    sm_dir="$YADM_WORK/$path"
     debug "Pushing submodule $path"
     if [ "$quiet" = 1 ]; then
       (unset GIT_DIR GIT_WORK_TREE; "$GIT_PROGRAM" -C "$sm_dir" push "${submodule_args[@]}")
@@ -1791,10 +1887,15 @@ function push_command() {
       printf '%s\n' "$output" | sed 's/^./  &/'
       submodule_shown=1
     fi
-  done <<EOF
-$submodules
-EOF
+  done
   progress_clear
+
+  # Skip the superproject push when the local branch is certainly up to
+  # date and the arguments cannot select other refs.
+  if push_args_plain "$@" && push_local_check_safe "$YADM_WORK" yadm && ! push_needed "$YADM_WORK" yadm; then
+    debug "Skipping superproject: nothing to push"
+    return 0
+  fi
 
   if [ "$submodule_shown" = 1 ] && [ "$quiet" = 0 ]; then
     printf 'Superproject:\n'
