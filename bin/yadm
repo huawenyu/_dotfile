@@ -625,30 +625,17 @@ function alt() {
     tracked_files+=("$tracked_file")
   done
 
-  # generate data for removing stale links
-  local possible_alts=()
-  local IFS=$'\n'
-  for possible_alt in "${tracked_files[@]}" "${ENCRYPT_INCLUDE_FILES[@]}"; do
-    if [[ $possible_alt =~ .\#\#. ]]; then
-      base_alt="${possible_alt%%##*}"
-      yadm_alt="${YADM_BASE}/${base_alt}"
-      if [ "${yadm_alt#"$YADM_ALT/"}" != "${yadm_alt}" ]; then
-        base_alt="${yadm_alt#"$YADM_ALT/"}"
-      fi
-      resolved="$YADM_BASE/${base_alt}"
-      if [[ "$resolved" == "${YADM_BASE}/thehome/"* ]]; then
-        resolved="${YADM_BASE}/${resolved#${YADM_BASE}/thehome/}"
-      elif [[ "$resolved" == "${YADM_BASE}/theroot/"* ]]; then
-        resolved="/${resolved#${YADM_BASE}/theroot/}"
-      elif [[ "$resolved" == "${YADM_BASE}/themntc/"* ]]; then
-        resolved="/mnt/c/${resolved#${YADM_BASE}/themntc/}"
-      fi
-      possible_alts+=("$resolved")
-    fi
-  done
   local alt_linked=()
+  # alt_linking fills this with the targets having an alternate valid for
+  # this environment; declare it here so remove_stale_links can see it.
+  local alt_targets=()
 
   alt_linking
+
+  # Only a target with an alternate valid for this environment may be
+  # touched. A target with no matching source (for example /etc/hosts when
+  # no hosts##class.<class> exists) must be left exactly as it is.
+  local possible_alts=("${alt_targets[@]}")
   remove_stale_links
   report_invalid_alts
 
@@ -842,7 +829,7 @@ function set_local_alt_values() {
 function alt_linking() {
 
   local alt_scores=()
-  local alt_targets=()
+  alt_targets=()
   local alt_sources=()
   local alt_template_cmds=()
 
