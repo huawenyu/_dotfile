@@ -880,33 +880,31 @@ function alt_linking() {
         cp -f "$src" "$tgt"
         alt_linked+=("$src")
       else
-        ln_relative "$src" "$tgt" "$loud"
+        ln_alternate "$src" "$tgt" "$loud"
       fi
     fi
   done
 
 }
 
-function ln_relative() {
-  local full_source full_target target_dir loud
+function ln_alternate() {
   local full_source="$1"
   local full_target="$2"
   loud="${3:-}"
-  local target_dir="${full_target%/*}"
-  if [ "$target_dir" == "" ]; then
-    target_dir="/"
-  fi
-  local rel_source
-  rel_source=$(relative_path "$target_dir" "$full_source")
 
+  # The target is untracked and recreated by "yadm alt", so an absolute link
+  # is safe: it does not depend on the directory the target is reached from.
+  # The tracked source below $YADM_ALT stays relative, so the repository
+  # remains portable across home directories.
+  #
   # If target is already a symlink pointing to the correct source, skip recreation.
   # Still record in alt_linked so remove_stale_links() does not remove a valid link.
   if [ -L "$full_target" ]; then
     local current_link
     current_link=$(readlink "$full_target" 2>/dev/null)
-    if [ "$current_link" = "$rel_source" ]; then
-      debug "Already linked $full_target -> $rel_source"
-      alt_linked+=("$rel_source")
+    if [ "$current_link" = "$full_source" ]; then
+      debug "Already linked $full_target -> $full_source"
+      alt_linked+=("$full_source")
       return
     fi
   fi
@@ -917,9 +915,9 @@ function ln_relative() {
     rm -rf "$full_target" 2>/dev/null \
       || sudo_run "Removing $full_target to replace with symlink" rm -rf "$full_target"
   fi
-  ln -nfs "$rel_source" "$full_target" 2>/dev/null \
-    || sudo_run "Creating symlink $full_target -> $rel_source" ln -nfs "$rel_source" "$full_target"
-  alt_linked+=("$rel_source")
+  ln -nfs "$full_source" "$full_target" 2>/dev/null \
+    || sudo_run "Creating symlink $full_target -> $full_source" ln -nfs "$full_source" "$full_target"
+  alt_linked+=("$full_source")
 }
 
 function bootstrap() {
@@ -2605,6 +2603,8 @@ $(help_list_entry)
                                when that is not the home directory).
   yadm alt                   - Create links for alternates
                                list                List tracked alternates
+                               Targets are absolute; sources stay relative
+                               Run "yadm help alt" for examples
   yadm bootstrap             - Execute \$HOME/.config/yadm/bootstrap
   yadm encrypt               - Encrypt files
   yadm decrypt [-l]          - Decrypt files
@@ -2770,6 +2770,96 @@ function help_list_topic() {
 
 }
 
+# The grouped help of "yadm help alt".
+function help_alt_topic() {
+
+  local help_alt="${YADM_ALT/$HOME/\$HOME}"
+  printf 'yadm alt - Create links for alternates\n'
+  printf '    %-20s %s\n' "list" "List tracked alternates"
+  printf '\n'
+  printf 'Alternate files live below %s and carry a ## condition\n' "$help_alt"
+  printf 'suffix. "yadm add" tracks the file; "yadm alt" creates the target\n'
+  printf 'as an absolute symbolic link.\n'
+  printf '\n'
+  printf 'Create a file alternate:\n'
+  printf '    alt=%s\n' "$help_alt"
+  printf '    mkdir -p "$alt/thehome/.config"\n'
+  printf '    echo '\''alias ll="ls -l"'\'' > "$alt/thehome/.config/ex-aliases##default"\n'
+  printf '    yadm add "$alt/thehome/.config/ex-aliases##default"\n'
+  printf '    yadm alt\n'
+  printf '    ls -l ~/.config/ex-aliases\n'
+  printf '\n'
+  printf 'Create a directory alternate (the directory name carries ##):\n'
+  printf '    mkdir -p "$alt/thehome/.config/ex-app##default"\n'
+  printf '    echo setting > "$alt/thehome/.config/ex-app##default/config"\n'
+  printf '    yadm add "$alt/thehome/.config/ex-app##default"\n'
+  printf '    yadm alt\n'
+  printf '    ls -ld ~/.config/ex-app\n'
+  printf '\n'
+  printf 'Targets:\n'
+  printf '    %-20s %s\n' 'thehome/...' '~/...'
+  printf '    %-20s %s\n' 'theroot/...' '/...'
+  printf '    %-20s %s\n' 'themntc/...' '/mnt/c/...'
+  printf '    %s/themntc/Users/hyu/AppData/settings.json##class.wsl\n' "$help_alt"
+  printf '      -> /mnt/c/Users/hyu/AppData/settings.json\n'
+  printf '\n'
+  printf 'Conditions (comma-separated):\n'
+  printf '    %-20s %s\n' '##default' 'always matches; the fallback'
+  printf '    %-20s %s\n' '##class.work' 'local.class contains "work"'
+  printf '    %-20s %s\n' '##os.Linux' 'operating system'
+  printf '    %-20s %s\n' '##arch.x86_64' 'architecture'
+  printf '    %-20s %s\n' '##hostname.<name>' 'host name'
+  printf '    %-20s %s\n' '##user.<name>' 'user name'
+  printf '    %-20s %s\n' '##distro.<name>' 'distribution'
+  printf '    %s\n' '##distro_family.<name>'
+  printf '                         %s\n' 'distribution family'
+  printf '    %s\n' '##template[.<processor>]'
+  printf '                         %s\n' 'render with j2, envtpl or esh'
+  printf '\n'
+  printf 'Set the class per machine (stored in the repository config):\n'
+  printf '    yadm config local.class work\n'
+  printf '    yadm config --add local.class kvm\n'
+  printf '    yadm config local.class\n'
+  printf 'local.os, local.arch, local.hostname and local.user work the same way.\n'
+  printf '\n'
+  printf 'The highest-scoring match wins: ##class.work beats ##default on a\n'
+  printf 'work machine, while ##default is the fallback everywhere else.\n'
+  printf '\n'
+  printf 'When links are created:\n'
+  printf '    %-20s %s\n' 'yadm alt' 'create them now'
+  printf '    %-20s %s\n' 'yadm.auto-alt' 'after commands that may change the repository'
+  printf '                         (add, commit, pull, clone, ...), unless false\n'
+  printf 'An existing regular target is replaced only when "yadm alt" runs;\n'
+  printf 'a correct link is kept, and stale links are removed.\n'
+  printf '\n'
+  printf 'Settings:\n'
+  printf '    %-20s %s\n' 'yadm.auto-alt' 'true by default'
+  printf '    %-20s %s\n' 'yadm.alt-copy' 'copy instead of symlinking'
+  printf '\n'
+  printf 'How "yadm alt" works:\n'
+  printf '    - "git ls-files" finds tracked alternate files and directories.\n'
+  printf '    - "alt_resolve" maps the source to the target and strips ##.\n'
+  printf '    - "score_file" scores the conditions; the best source wins.\n'
+  printf '    - "ln_alternate" creates the absolute target symlink and records\n'
+  printf '      it in "alt_linked"; "remove_stale_links" deletes links of\n'
+  printf '      removed alternates.\n'
+  printf '    - Invalid conditions are reported; "yadm alt list" shows status.\n'
+  printf '\n'
+  printf 'Use on another machine:\n'
+  printf '    1. Commit and push the alternate source.\n'
+  printf '    2. Clone or pull the dotfiles there and set the class:\n'
+  printf '           yadm config local.class wsl\n'
+  printf '    3. "yadm alt" runs automatically after clone/pull unless disabled.\n'
+  printf '    4. Check the result:\n'
+  printf '           yadm alt list\n'
+  printf '       Statuses: linked, missing, inactive, stale, not-linked,\n'
+  printf '       source-missing, template, invalid.\n'
+  printf '\n'
+  printf 'Use "yadm alt list" to list tracked alternates and their link status.\n'
+  printf 'Use "yadm help" for the full help.\n'
+
+}
+
 # Print the section of the full help belonging to one topic. The section is
 # re-indented, so the options and settings stay aligned.
 function help_topic() {
@@ -2785,11 +2875,15 @@ function help_topic() {
     error_out "Unknown help topic: $1"
   fi
 
-  # "list" has its own grouped help, "config" its old section; the other
-  # topics keep their one-line entry from the full help.
+  # "list" and "alt" have their own grouped help, "config" its old
+  # section; the other topics keep their one-line entry from the full help.
   case "$topic" in
     list)
       help_list_topic
+      return
+      ;;
+    alt)
+      help_alt_topic
       return
       ;;
     config) ;;
