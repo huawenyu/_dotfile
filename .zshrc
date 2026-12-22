@@ -142,5 +142,7 @@ export PATH="$BUN_INSTALL/bin:$PATH"
 
 [ -f ~/.fzf.zsh ] && source ~/.fzf.zsh
 
-# navi shell widget (Ctrl+G)
-eval "$(navi widget zsh)"
+## navi shell widget (Ctrl+G)
+# eval "$(navi widget zsh)"
+source ~/.config/navi/widgets/zsh.zsh
+
