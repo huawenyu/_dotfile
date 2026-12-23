@@ -52,3 +52,6 @@
 [submodule "neogdb2.vim"]
 	path = .local/share/nvim/lazy/neogdb2.vim
 	url = https://github.com/huawenyu/neogdb2.vim.git
+[submodule "tmux-mcp-src"]
+	path = .local/share/tmux-mcp-src
+	url = https://github.com/huawenyu/tmux-mcp
