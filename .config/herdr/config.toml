@@ -1,0 +1,64 @@
+onboarding = false
+
+# ==========================================
+# Herdr - tmux-inspired keybindings
+# ==========================================
+[terminal]
+default_shell = "/usr/bin/zsh"
+shell_mode = "login"
+
+[ui]
+mouse_capture = true
+
+[keys]
+
+# Prefix
+prefix = "ctrl+a"
+
+# Help / configuration
+help = "prefix+?"
+settings = "prefix+s"
+reload_config = "prefix+r"
+
+# Pane navigation (direct, no prefix)
+focus_pane_left = "alt+h"
+focus_pane_down = "alt+j"
+focus_pane_up = "alt+k"
+focus_pane_right = "alt+l"
+
+# Tabs
+new_tab = "prefix+c"
+rename_tab = "prefix+comma"
+next_tab = "prefix+n"
+previous_tab = "prefix+p"
+close_tab = "prefix+shift+x"
+
+# Direct Alt+1..9 tab switching
+indexed.tabs = "alt"
+
+# Pane operations
+split_vertical = "prefix+v"
+split_horizontal = "prefix+minus"
+close_pane = "prefix+x"
+zoom = "alt+m"
+
+# Pane swapping
+swap_pane_left = "prefix+shift+h"
+swap_pane_down = "prefix+shift+j"
+swap_pane_up = "prefix+shift+k"
+swap_pane_right = "prefix+shift+l"
+
+# Copy mode / scrollback
+copy_mode = "prefix+["
+edit_scrollback = "prefix+e"
+
+# Workspace / session
+workspace_picker = "prefix+w"
+goto = "prefix+g"
+detach = "prefix+q"
+
+# Sidebar
+toggle_sidebar = "prefix+b"
+
+[worktrees]
+directory = "~/work/worktree"

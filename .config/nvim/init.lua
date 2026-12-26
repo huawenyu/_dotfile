@@ -1048,6 +1048,7 @@ local plugins = {
   {
     "vimpostor/vim-tpipeline",
     lazy = false,
+    enabled = vim.env.TMUX ~= nil,
     dependencies = { "nvim-lualine/lualine.nvim" },
     init = function()
       vim.g.tpipeline_autoembed = 0
@@ -2496,4 +2497,29 @@ if cond({ "coder" }) then
   end, { desc = "Push active buffer search matches to Quickfix (help)" })
 
 end
+
+-- Herdr: OSC 52 copy-only workaround
+if vim.env.HERDR_ENV == "1" then
+  local osc52 = require("vim.ui.clipboard.osc52")
+
+  local function internal_paste()
+    return {
+      vim.fn.getreg('"', 1, true),
+      vim.fn.getregtype('"'),
+    }
+  end
+
+  vim.g.clipboard = {
+    name = "herdr-osc52-copy-only",
+    copy = {
+      ["+"] = osc52.copy("+"),
+      ["*"] = osc52.copy("*"),
+    },
+    paste = {
+      ["+"] = internal_paste,
+      ["*"] = internal_paste,
+    },
+  }
+end
+vim.opt.clipboard = "unnamedplus"
 
