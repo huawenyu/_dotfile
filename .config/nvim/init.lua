@@ -1335,7 +1335,7 @@ local plugins = {
   -- ============================================================
   -- Search / Jump / Motion
   -- ============================================================
-  { "huawenyu/vim-grepper", enabled = cond({ "editor" }), build = "git switch master && git pull --rebase", lazy = true, cmd = { "Grepper", "GrepperRg" } },
+  { "huawenyu/vim-grepper", enabled = cond({ "editor" }), lazy = false, build = "git switch master && git pull --rebase", lazy = true, cmd = { "Grepper", "GrepperRg" } },
   {
     "dhananjaylatkar/cscope_maps.nvim",
     enabled = cond({ "coder" }),
@@ -1370,7 +1370,8 @@ local plugins = {
   },
   {
     "chengzeyi/fzf-preview.vim",
-    enabled = cond({ "editor" }), lazy = false,
+    enabled = cond({ "editor" }),
+    lazy = false,
     dependencies = { "junegunn/fzf.vim" },
   },
   {
@@ -1455,6 +1456,7 @@ local plugins = {
   {
     "preservim/tagbar",
     enabled = cond({ "editor" }),
+    lazy = false,
     cmd = { "TagbarToggle", "Tagbar", "TagbarOpen" },
     keys = { { "<leader>vt", "<cmd>TagbarToggle<cr>", desc = "[view] Tag (tagbar) *" } },
     init = function() require("vimconfig.tagbar").setup() end,
@@ -1483,10 +1485,10 @@ local plugins = {
       vim.keymap.set('n', '<leader>vf', function() require("telescope").extensions.todo_comments.todo_comments() end, { silent = true, desc = "Telescope Todo" })
     end,
   },
-  { "windwp/nvim-autopairs", enabled = cond({ "editor" }), event = "InsertEnter" },
-  { "tpope/vim-surround", enabled = cond({ "editor" }) },
-  { "tpope/vim-rsi", enabled = cond({ "editor" }) },
-  { "ciaranm/securemodelines", enabled = cond({ "editor" }) },
+  { "windwp/nvim-autopairs", enabled = cond({ "editor" }), event = "InsertEnter", lazy = false, },
+  { "tpope/vim-surround", enabled = cond({ "editor" }), lazy = false, },
+  { "tpope/vim-rsi", enabled = cond({ "editor" }), lazy = false, },
+  { "ciaranm/securemodelines", enabled = cond({ "editor" }), lazy = false, },
   {
     "huawenyu/vim-unimpaired",
     enabled = cond({ "editor" }),
@@ -1530,6 +1532,7 @@ local plugins = {
   {
     "huawenyu/hop.nvim",
     enabled = cond({ "editor" }),
+    lazy = false,
     build = "git switch master && git pull --rebase",
     keys = {
       { ";s", "<cmd>HopChar1CurrentLine<cr>", desc = "Hop to char (current line)" },
@@ -1543,6 +1546,7 @@ local plugins = {
   {
     "huawenyu/vim-motion",
     enabled = cond({ "editor" }),
+    lazy = false,
     build = "git switch master && git pull --rebase",
     dependencies = { "skywind3000/vim-preview" },
     keys = {
@@ -1553,6 +1557,7 @@ local plugins = {
   {
     "junegunn/vim-easy-align",
     enabled = cond({ "editor" }),
+    lazy = false,
     cmd = "EasyAlign",
     keys = {
       { "<leader>ga", "<Plug>(EasyAlign)", mode = { "n", "x" }, desc = "Easy Align" },
@@ -1566,6 +1571,34 @@ local plugins = {
   -- Auto Completion
   -- ============================================================
   { "rafamadriz/friendly-snippets", enabled = cond({ "editor" }) and vim.loop.os_uname().sysname == "Linux" },
+
+  {
+    "kylechui/nvim-surround",
+    enabled = cond({ "editor" }),
+    version = "^4.0.0",
+    event = "VeryLazy",
+    opts = {
+      surrounds = {
+        -- Markdown code fence:
+        -- Visual select lines (e.g. 'vip'), then press S f, enter language (e.g. lua).
+        -- Example: VjjSf → enter "lua" → wraps selection in ```lua ... ```
+        ["f"] = {
+          add = function()
+            local lang = vim.fn.input("Code fence language: ")
+            if lang == nil then
+              return nil
+            end
+
+            return {
+              { "```" .. lang },
+              { "```" },
+            }
+          end,
+        },
+      },
+    },
+  },
+
   {
     "saghen/blink.cmp",
     enabled = cond({ "editor" }) and vim.loop.os_uname().sysname == "Linux",
