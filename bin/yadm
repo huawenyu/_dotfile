@@ -3385,68 +3385,62 @@ function list_untracked() {
     [ "$submodule" = 1 ] || return 0
   fi
 
-  # the scope is passed to git, so unrelated parts of the work tree are not
-  # scanned; user supplied pathspecs restrict the result, they may not widen
-  # the scope, which is enforced by filtering the results below
-  local specs=()
-  local summary_specs=()
+  # The managed directories are queried recursively on their own. The levels
+  # are queried separately with --directory, so an unmanaged directory is
+  # collapsed instead of enumerated. User supplied pathspecs keep the plain
+  # recursive query and may not widen the scope.
+  local dir_specs=()
+  local level_specs=()
   local level dir
   if [ "${#pathspecs[@]}" -eq 0 ] ; then
+    list_query_dirs
+    for dir in "${LIST_QUERY_DIRS[@]}" ; do
+      dir_specs+=(":(top,literal)$dir")
+    done
     for level in "${LIST_SCOPE_LEVELS[@]}" ; do
       if [ -z "$level" ] ; then
-        specs+=(":(top,glob)*")
-        summary_specs+=(":(top)*")
+        level_specs+=(":(top)*")
       else
-        specs+=(":(top,glob)$level/*")
-        summary_specs+=(":(top)$level/*")
+        level_specs+=(":(top)$level/*")
       fi
     done
-    for dir in "${LIST_SCOPE_DIRS[@]}" ; do
-      specs+=(":(top,literal)$dir")
-    done
   else
-    specs+=("${pathspecs[@]}")
+    dir_specs+=("${pathspecs[@]}")
   fi
 
   # never list the contents of yadm's own repository
   local exclusion
   exclusion="$(list_repo_exclusion)"
-  [ -n "$exclusion" ] && specs+=("$exclusion")
+  if [ -n "$exclusion" ] && [ "${#dir_specs[@]}" -gt 0 ] ; then
+    dir_specs+=("$exclusion")
+  fi
 
   local git_args=("-z" "--full-name" "--others")
   [ "$mode" = "untrack" ] && git_args+=("--exclude-standard")
 
-  # the directories of a level which hold no tracked file are listed by
-  # their name only; git reports them collapsed into a single entry
-  local -a sums=()
-  local entry parent
-  if [ "${#summary_specs[@]}" -gt 0 ] ; then
-    local -a summary_specs2=("${summary_specs[@]}")
-    # the expanded directories are listed by their files, the levels below
-    # an expanded level are not expanded at all
+  # The level query lists direct files and collapses unmanaged directories.
+  # Managed directories are excluded here; they are queried recursively above.
+  local -a level_entries=()
+  local entry clean parent
+  if [ "${#level_specs[@]}" -gt 0 ] ; then
+    local -a level_specs2=("${level_specs[@]}")
     for dir in "${LIST_SCOPE_DIRS[@]}" ; do
-      summary_specs2+=(":(top,exclude,literal)$dir")
+      level_specs2+=(":(top,exclude,literal)$dir")
     done
     for dir in "${LIST_SHADOW_DIRS[@]}" ; do
-      summary_specs2+=(":(top,exclude,literal)$dir")
+      level_specs2+=(":(top,exclude,literal)$dir")
     done
-    [ -n "$exclusion" ] && summary_specs2+=("$exclusion")
+    [ -n "$exclusion" ] && level_specs2+=("$exclusion")
     while IFS= read -r -d '' entry ; do
-      # git reports the collapsed directories with a trailing slash, the
-      # files are listed by the query above
-      case "$entry" in
-        */) ;;
-        *) continue ;;
-      esac
-      entry="${entry%/}"
-      case "$entry" in
-        */*) parent="${entry%/*}" ;;
+      clean="${entry%/}"
+      case "$clean" in
+        */*) parent="${clean%/*}" ;;
         *) parent="" ;;
       esac
       for level in "${LIST_SCOPE_LEVELS[@]}" ; do
-        [ "$parent" = "$level" ] && sums+=("$entry/")
+        [ "$parent" = "$level" ] && level_entries+=("$entry")
       done
-    done < <("$GIT_PROGRAM" ls-files "${git_args[@]}" --directory -- "${summary_specs2[@]}")
+    done < <("$GIT_PROGRAM" ls-files "${git_args[@]}" --directory -- "${level_specs2[@]}")
   fi
 
   # the levels which are not expanded are listed by their name only; they
@@ -3457,7 +3451,7 @@ function list_untracked() {
     for dir in "${LIST_SUMMARY_DIRS[@]}" ; do
       merged=()
       local inserted=0
-      for s in "${sums[@]}" ; do
+      for s in "${level_entries[@]}" ; do
         if [ "$inserted" = 0 ] && [[ "$dir/" < "$s" ]] ; then
           merged+=("$dir/")
           inserted=1
@@ -3465,7 +3459,7 @@ function list_untracked() {
         merged+=("$s")
       done
       [ "$inserted" = 0 ] && merged+=("$dir/")
-      sums=("${merged[@]}")
+      level_entries=("${merged[@]}")
     done
   fi
 
@@ -3484,8 +3478,8 @@ function list_untracked() {
 
   local path keep j=0
   local git_status=0
-  if [ "$scope_empty" = 0 ] ; then
-    "$GIT_PROGRAM" ls-files "${git_args[@]}" -- "${specs[@]}" |
+  if [ "$scope_empty" = 0 ] && [ "${#dir_specs[@]}" -gt 0 ] ; then
+    "$GIT_PROGRAM" ls-files "${git_args[@]}" -- "${dir_specs[@]}" |
       {
         while IFS= read -r -d '' path ; do
           # the files outside of the scope are not listed
@@ -3506,21 +3500,25 @@ function list_untracked() {
             done
           fi
           [ "$keep" = 1 ] || continue
-          # the summaries which come before this file
-          while [ "$j" -lt "${#sums[@]}" ] ; do
-            [[ "${sums[$j]}" < "$path" ]] || break
-            list_print "${sums[$j]}"
+          # the level entries which come before this file
+          while [ "$j" -lt "${#level_entries[@]}" ] ; do
+            [[ "${level_entries[$j]}" < "$path" ]] || break
+            list_print "${level_entries[$j]}"
             j=$((j + 1))
           done
           list_print "$path"
         done
-        # the summaries which come after the last file
-        while [ "$j" -lt "${#sums[@]}" ] ; do
-          list_print "${sums[$j]}"
+        # the level entries which come after the last file
+        while [ "$j" -lt "${#level_entries[@]}" ] ; do
+          list_print "${level_entries[$j]}"
           j=$((j + 1))
         done
       }
     git_status=${PIPESTATUS[0]}
+  elif [ "$scope_empty" = 0 ] ; then
+    for path in "${level_entries[@]}" ; do
+      list_print "$path"
+    done
   fi
 
   # the submodules are listed after the superproject entries, grouped by
@@ -4157,6 +4155,46 @@ function list_scope() {
     done
     [ "$inside" = 1 ] && LIST_SCOPE_DIRS+=("$dir")
   done
+
+  return 0
+
+}
+
+# The managed directories whose untracked files can be visible. A directory
+# hidden by the rule of its level is skipped unless an include prefix can
+# match a path below it. Directories covered by a visible ancestor are
+# queried through that ancestor.
+function list_query_dirs() {
+
+  local dir prefix other covered
+  LIST_QUERY_DIRS=()
+  for dir in "${LIST_SCOPE_DIRS[@]}" ; do
+    covered=0
+    for prefix in "${LIST_INCLUDE[@]}" ; do
+      if [[ "$dir/" == "$prefix"* || "$prefix" == "$dir/"* ]] ; then
+        covered=1
+        break
+      fi
+    done
+    if [ "$covered" = 0 ] && ! list_rule_hides "$dir/" ; then
+      covered=1
+    fi
+    [ "$covered" = 1 ] && LIST_QUERY_DIRS+=("$dir")
+  done
+
+  local -a pruned=()
+  for dir in "${LIST_QUERY_DIRS[@]}" ; do
+    covered=0
+    for other in "${LIST_QUERY_DIRS[@]}" ; do
+      [ "$dir" = "$other" ] && continue
+      if list_under "$dir" "$other" ; then
+        covered=1
+        break
+      fi
+    done
+    [ "$covered" = 0 ] && pruned+=("$dir")
+  done
+  LIST_QUERY_DIRS=("${pruned[@]}")
 
   return 0
 
