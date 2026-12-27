@@ -15,6 +15,9 @@ pane_gaps = false
 pane_outer_borders = false
 accent = "#B8F550"
 
+[remote]
+manage_ssh_config = true
+
 # Keys: {{{1
 [keys]
 
@@ -119,4 +122,17 @@ command = "herdr-nvim.pick-file"
 description = "Vim: Open file"
 
 # End-of Neovim
+
+# erdr snippet through navi {{{1
+[[keys.command]]
+key = "prefix+alt+s"
+type = "popup"
+command = '''
+snippet="$(navi --print --query='^Snippet,')" || exit
+[ -n "$snippet" ] || exit
+herdr pane send-text "$HERDR_ACTIVE_PANE_ID" "$snippet"
+'''
+description = "navi: insert snippet"
+width = "80%"
+height = "70%"
 

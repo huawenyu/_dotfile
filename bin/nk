@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# nk - navi command and knowledge lookup
+#
+# Usage:
+#   nk                  # Default: knowledge picker
+#   nk nc               # Runnable commands (execute selection)
+#   nk nn               # Knowledge picker
+#   nk docker           # Knowledge search (prefix query)
+#   nk nc tmux          # Command search (prefix query)
+#   nk nn networking    # Knowledge search (prefix query)
+
+CHEATS="$HOME/.config/navi/custom"
+
+mode="nc"
+
+# Select mode if explicitly specified.
+case "${1:-}" in
+    nc|nn)
+        mode="$1"
+        shift
+        ;;
+esac
+
+# Convert remaining arguments into a prefix query.
+if [[ $# -gt 0 ]]; then
+    query="$*"
+    set -- "--query=^${query}, "
+fi
+
+case "$mode" in
+    nc)
+        cmd=$(navi --print --path "$CHEATS:$CHEATS/commands" "$@") || exit
+        [[ -n "$cmd" ]] && eval "$cmd"
+        ;;
+
+    nn)
+        navi --print \
+            --path "$CHEATS:$CHEATS/playbooks:$CHEATS/concepts" \
+            "$@" | bat -l markdown --style=plain -p --pager=never
+        ;;
+esac
+
