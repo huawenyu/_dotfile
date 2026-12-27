@@ -10,6 +10,12 @@ shell_mode = "login"
 [ui]
 mouse_capture = true
 
+pane_borders = "auto"
+pane_gaps = false
+pane_outer_borders = false
+accent = "#B8F550"
+
+# Keys: {{{1
 [keys]
 
 # Prefix
@@ -50,7 +56,7 @@ swap_pane_right = "prefix+shift+l"
 
 # Copy mode / scrollback
 copy_mode = "prefix+["
-edit_scrollback = "prefix+e"
+edit_scrollback = "prefix+shift+e"
 
 # Workspace / session
 workspace_picker = "prefix+w"
@@ -60,5 +66,57 @@ detach = "prefix+q"
 # Sidebar
 toggle_sidebar = "prefix+b"
 
+
+# Worktree {{{1
+##   Deliver to worktrunk: https://github.com/max-sixty/worktrunk, https://github.com/devashish2203/herdr-worktrunk
 [worktrees]
-directory = "~/work/worktree"
+directory = "~/work/worktrees"
+
+[[keys.command]]
+key = "prefix+shift+g"
+type = "plugin_action"
+command = "worktrunk.open"
+description = "Worktree: switch / create"
+
+[[keys.command]]
+key = "prefix+shift+c"
+type = "plugin_action"
+command = "worktrunk.open-current"
+description = "Worktree: create from current branch"
+
+[[keys.command]]
+key = "prefix+shift+r"
+type = "plugin_action"
+command = "worktrunk.open-with-remotes"
+description = "Worktree: include remote branches"
+
+[[keys.command]]
+key = "prefix+shift+d"
+type = "plugin_action"
+command = "worktrunk.remove"
+description = "Worktree: remove"
+
+[[keys.command]]
+key = "prefix+shift+m"
+type = "plugin_action"
+command = "worktrunk.merge"
+description = "Worktree: merge"
+
+# End-of Worktree
+
+# Neovim inside Herdr {{{1
+## a per-tab full-height sidebar, and a real round trip with your coding agent, https://github.com/jtnovellis/herdr-nvim
+[[keys.command]]
+key = "prefix+e"
+type = "plugin_action"
+command = "herdr-nvim.toggle"
+description = "Vim: Vim sidebar"
+
+[[keys.command]]
+key = "prefix+f"
+type = "plugin_action"
+command = "herdr-nvim.pick-file"
+description = "Vim: Open file"
+
+# End-of Neovim
+

@@ -1,0 +1,1 @@
+worktree-path = "~/work/worktrees/{{ repo }}/{{ branch | sanitize }}"

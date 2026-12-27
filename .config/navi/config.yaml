@@ -1,4 +1,8 @@
 cheats:
   paths:
-    - ~/.local/share/navi/cheats/custom
+    - ~/.config/navi/custom
     - ~/.local/share/navi/cheats
+
+finder:
+  command: fzf
+  overrides: --no-exact
