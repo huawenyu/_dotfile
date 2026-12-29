@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+command -v jq >/dev/null || {
+    echo "Error: jq is required" >&2
+    exit 1
+}
+
+# Restrict to the current workspace when available.
+if [[ -n "${HERDR_WORKSPACE_ID:-}" ]]; then
+    panes=$(herdr pane list --workspace "$HERDR_WORKSPACE_ID")
+else
+    panes=$(herdr pane list)
+fi
+
+# Extract pane IDs.
+mapfile -t pane_ids < <(
+    jq -r '[.. | objects | select(has("pane_id")) | .pane_id] | unique[]' \
+        <<< "$panes"
+)
+
+updated=0
+skipped=0
+
+for pane_id in "${pane_ids[@]}"; do
+    info=$(herdr pane process-info --pane "$pane_id") || {
+        echo "SKIP $pane_id: cannot inspect process"
+        ((skipped+=1))
+        continue
+    }
+
+    # Only accept Zsh when it is itself the foreground process.
+    if jq -e '
+        (.result.process_info // .process_info) as $p |
+        any($p.foreground_processes[]?;
+            .pid == $p.shell_pid and
+            ((.name // "" | ascii_downcase) == "zsh")
+        )
+    ' >/dev/null <<< "$info"; then
+
+        echo "RELOAD $pane_id"
+        herdr pane run "$pane_id" 'source ~/.zshrc'
+        ((updated+=1))
+    else
+        echo "SKIP   $pane_id: not at Zsh prompt"
+        ((skipped+=1))
+    fi
+done
+
+echo
+echo "Reloaded: $updated | Skipped: $skipped"
+
