@@ -2556,3 +2556,156 @@ if vim.env.HERDR_ENV == "1" then
 end
 vim.opt.clipboard = "unnamedplus"
 
+
+
+
+
+
+-- Extract heredoc content from a Navi recipe
+local function extract_snippet(output)
+  local lines = vim.split(output, "\n", { plain = true })
+
+  for i, line in ipairs(lines) do
+    local delimiter = line:match(
+      "^%s*cat%s+<<['\"]?([%w_]+)['\"]?%s*$"
+    )
+
+    if delimiter then
+      local content = {}
+
+      for j = i + 1, #lines do
+        local current = lines[j]:gsub("\r$", "")
+
+        if current == delimiter then
+          return table.concat(content, "\n")
+        end
+
+        table.insert(content, lines[j])
+      end
+
+      -- Unterminated heredoc: preserve original output.
+      return output
+    end
+  end
+
+  -- Not a heredoc: return original output.
+  return output
+end
+
+
+
+-- Navi: current word -> tag-rules -> insert after word
+local function navi_insert()
+  local path = vim.fn.expand("~/.config/navi/custom/")
+
+  -- Save original context.
+  local source_buf = vim.api.nvim_get_current_buf()
+  local source_win = vim.api.nvim_get_current_win()
+  local cursor = vim.api.nvim_win_get_cursor(0)
+
+  local word = vim.fn.expand("<cword>")
+  local line = vim.api.nvim_get_current_line()
+  local word_end = cursor[2] + #word
+
+  if word == "" then
+    vim.notify("No word under cursor", vim.log.levels.WARN)
+    return
+  end
+
+  -- Create popup.
+  local buf = vim.api.nvim_create_buf(false, true)
+
+  local width = math.floor(vim.o.columns * 0.8)
+  local height = math.floor(vim.o.lines * 0.7)
+
+  local win = vim.api.nvim_open_win(buf, true, {
+    relative = "editor",
+    width = width,
+    height = height,
+    row = math.floor((vim.o.lines - height) / 2),
+    col = math.floor((vim.o.columns - width) / 2),
+    style = "minimal",
+    border = "rounded",
+  })
+
+  local job = vim.fn.jobstart({
+    "navi",
+    "--print",
+    "--path", path,
+    "--tag-rules", word,
+  }, {
+    term = true,
+
+    on_exit = function(_, code)
+      vim.schedule(function()
+        local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+
+        -- Close popup.
+        if vim.api.nvim_win_is_valid(win) then
+          vim.api.nvim_win_close(win, true)
+        end
+
+        -- Process selected output.
+        if code == 0 then
+          local output = table.concat(lines, "\n")
+          output = output:gsub("\n+$", "")
+          output = extract_snippet(output)
+
+          if output ~= ""
+            and vim.api.nvim_buf_is_valid(source_buf)
+          then
+            vim.api.nvim_buf_set_text(
+              source_buf,
+              cursor[1] - 1, word_end,
+              cursor[1] - 1, word_end,
+              { output }
+            )
+
+            if vim.api.nvim_win_is_valid(source_win) then
+              vim.api.nvim_set_current_win(source_win)
+              vim.api.nvim_win_set_cursor(source_win, {
+                cursor[1],
+                word_end + #output,
+              })
+            end
+          end
+        end
+
+        if vim.api.nvim_buf_is_valid(buf) then
+          vim.api.nvim_buf_delete(buf, { force = true })
+        end
+      end)
+    end,
+  })
+
+  if job <= 0 then
+    vim.notify("Failed to launch Navi", vim.log.levels.ERROR)
+
+    if vim.api.nvim_win_is_valid(win) then
+      vim.api.nvim_win_close(win, true)
+    end
+
+    vim.api.nvim_buf_delete(buf, { force = true })
+    return
+  end
+
+  -- Escape: forward to Navi/fzf.
+  vim.keymap.set("t", "<Esc>", function()
+    local terminal_job = vim.b[buf].terminal_job_id
+
+    if terminal_job then
+      vim.api.nvim_chan_send(terminal_job, "\27")
+    end
+  end, {
+    buffer = buf,
+    silent = true,
+    desc = "Send Escape to Navi",
+  })
+
+  vim.cmd("startinsert")
+end
+
+vim.keymap.set("n", "<leader><C-g>", navi_insert, {
+  desc = "Navi snippets by current word",
+})
+

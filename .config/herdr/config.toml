@@ -9,6 +9,8 @@ shell_mode = "login"
 
 [ui]
 mouse_capture = true
+sidebar_collapsed_mode = "hidden"
+tab_bar_position = "bottom"
 
 pane_borders = "auto"
 pane_gaps = false
@@ -107,23 +109,41 @@ description = "Worktree: merge"
 
 # End-of Worktree
 
-# Neovim inside Herdr {{{1
+# Herdr plugin: herdr-nvim {{{1
 ## a per-tab full-height sidebar, and a real round trip with your coding agent, https://github.com/jtnovellis/herdr-nvim
+# [[keys.command]]
+# key = "prefix+e"
+# type = "plugin_action"
+# command = "herdr-nvim.toggle"
+# description = "Vim: Vim sidebar"
+
+# [[keys.command]]
+# key = "prefix+f"
+# type = "plugin_action"
+# command = "herdr-nvim.pick-file"
+# description = "Vim: Open file"
+
 [[keys.command]]
 key = "prefix+e"
 type = "plugin_action"
-command = "herdr-nvim.toggle"
-description = "Vim: Vim sidebar"
+command = "herdr-nvim.popup"
+description = "Vim: Neovim popup"
 
 [[keys.command]]
 key = "prefix+f"
 type = "plugin_action"
-command = "herdr-nvim.pick-file"
-description = "Vim: Open file"
+command = "herdr-nvim.pick-file-popup"
+description = "Vim: Open file in popup"
 
-# End-of Neovim
+[[keys.command]]
+key = "prefix+Ctrl+g"
+type = "plugin_action"
+command = "herdr-nvim.shell-popup"
+description = "Shell: Run popup script"
 
-# erdr snippet through navi {{{1
+# End-of herdr-nvim
+
+# Herdr snippet through navi {{{1
 [[keys.command]]
 key = "prefix+alt+s"
 type = "popup"

@@ -5,4 +5,15 @@ cheats:
 
 finder:
   command: fzf
-  overrides: --no-exact
+  overrides: --no-exact --ignore-case
+
+style:
+  tag:
+    width_percentage: 18
+    min_width: 16
+  comment:
+    width_percentage: 40
+    min_width: 28
+  snippet:
+    width_percentage: 42
+    min_width: 28

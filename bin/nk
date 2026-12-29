@@ -1,42 +1,255 @@
 #!/usr/bin/env bash
-# nk - navi command and knowledge lookup
+# nk - navi command, knowledge, and snippet lookup
 #
 # Usage:
-#   nk                  # Default: knowledge picker
-#   nk nc               # Runnable commands (execute selection)
-#   nk nn               # Knowledge picker
-#   nk docker           # Knowledge search (prefix query)
-#   nk nc tmux          # Command search (prefix query)
-#   nk nn networking    # Knowledge search (prefix query)
+#   nk                       # Default: runnable commands (execute selection)
+#   nk nc                    # Runnable commands (execute selection)
+#   nk nn                    # Knowledge picker (render markdown via bat)
+#   nk ns                    # Snippet picker (copy text to clipboard)
+#   nk herdr                 # Tag filter: --tag-rules 'herdr'
+#   nk nc herdr '!meta'      # Tag filter: --tag-rules 'herdr,!meta'
+#   nk ns prompt -- export   # Snippet tag filter + initial fzf query
+#   nk --print --tag-rules herdr --query foo
+#   nk --print --tag-rules=herdr --query=foo
+#   nk --best-match --print --query 'vim config: colorschemes'
 
-CHEATS="$HOME/.config/navi/custom"
+CHEATS="${NAVI_CUSTOM_PATH:-$HOME/.config/navi/custom}"
+
+is_previewable() {
+    [[ "$1" == *"<<'CARD'"* || "$1" == *"<<'SNIP'"* ]]
+}
+
+# Render markdown with bat when installed and color output is wanted:
+# pass "force" inside fzf's preview PTY (stdout is captured, not a tty),
+# or omit it to check [[ -t 1 ]] for normal terminal output.
+render_md() {
+    local color_mode="${1:-auto}"
+    if command -v bat >/dev/null 2>&1 && { [[ "$color_mode" == "force" ]] || [[ -t 1 ]]; }; then
+        local color_flag="--color=auto"
+        [[ "$color_mode" == "force" ]] && color_flag="--color=always"
+        bat "$color_flag" -l markdown --style=plain --paging=never 2>/dev/null || cat
+    else
+        cat
+    fi
+}
+
+# Rewrite leading `cat <<'CARD'` / `cat <<'SNIP'` to bat only when bat exists
+# and stdout is connected to a terminal.
+rewrite_cat_for_tty() {
+    local cmd="$1"
+    if command -v bat >/dev/null 2>&1 && [[ -t 1 ]]; then
+        printf '%s' "$cmd" | sed -E "s/(^|[;&|][[:space:]]*)cat([[:space:]]+<<'?(CARD|SNIP)'?)/\1bat -l markdown --style=plain --paging=never 2>\/dev\/null\2/g"
+    else
+        printf '%s' "$cmd"
+    fi
+}
+
+extract_block() {
+    local row="$1"
+    find "$CHEATS" -type f -name '*.cheat' -print0 2>/dev/null \
+    | xargs -0 awk -v row="$row" '
+        /^#[[:space:]]+/ {
+            desc = $0
+            sub(/^#[[:space:]]+/, "", desc)
+            sub(/[[:space:]]+$/, "", desc)
+            want = (length(desc) > 0 && index(row, desc) > 0)
+            next
+        }
+        want && /<<\x27(CARD|SNIP)\x27/ {
+            in_block = 1
+            delim = ($0 ~ /<<\x27SNIP\x27/) ? "SNIP" : "CARD"
+            want = 0
+            next
+        }
+        in_block && $0 ~ ("^[[:space:]]*" delim "[[:space:]]*$") {
+            exit
+        }
+        in_block {
+            print
+        }
+    '
+}
+
+strip_heredoc() {
+    awk '
+        !started && /<<\x27?(CARD|SNIP)\x27?/ { started = 1; next }
+        started && /^[[:space:]]*(CARD|SNIP)[[:space:]]*$/ { exit }
+        started { print }
+    '
+}
+
+copy_text() {
+    cat
+    return
+
+    if command -v wl-copy >/dev/null 2>&1; then
+        wl-copy
+    elif command -v xclip >/dev/null 2>&1; then
+        xclip -selection clipboard
+    elif command -v xsel >/dev/null 2>&1; then
+        xsel --clipboard --input
+    elif command -v pbcopy >/dev/null 2>&1; then
+        pbcopy
+    else
+        cat
+        return
+    fi
+    printf 'Copied snippet to clipboard.\n' >&2
+}
+
+# Internal callback invoked by fzf --preview and focus bindings.
+if [[ "${1:-}" == "--preview" ]]; then
+    preview_mode="${2:-render}"
+    shift 2 || true
+    line="$*"
+
+    if [[ "$preview_mode" == "toggle" ]]; then
+        if is_previewable "$line"; then
+            printf 'show-preview\n'
+        else
+            printf 'hide-preview\n'
+        fi
+        exit 0
+    fi
+
+    is_previewable "$line" || exit 0
+
+    body=$(extract_block "$line")
+    if [[ -n "$body" ]]; then
+        if [[ "$line" == *"<<'SNIP'"* ]]; then
+            printf '%s\n' "$body"
+        else
+            printf '%s\n' "$body" | render_md force
+        fi
+    fi
+    exit 0
+fi
 
 mode="nc"
 
 # Select mode if explicitly specified.
 case "${1:-}" in
-    nc|nn)
+    nc|nn|ns)
         mode="$1"
         shift
         ;;
 esac
 
-# Convert remaining arguments into a prefix query.
-if [[ $# -gt 0 ]]; then
-    query="$*"
-    set -- "--query=^${query}, "
+tags=()
+fzf_query=""
+print_mode=0
+extra_navi_args=()
+custom_path=""
+
+# Collect navi-style options, tag tokens (including negations like !meta),
+# and an optional `--` query delimiter.
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --print)
+            print_mode=1
+            shift
+            ;;
+        --tag-rules=*)
+            tags+=("${1#*=}")
+            shift
+            ;;
+        --tag-rules)
+            if [[ $# -lt 2 ]]; then
+                printf 'nk: --tag-rules requires a value\n' >&2
+                exit 1
+            fi
+            tags+=("$2")
+            shift 2
+            ;;
+        --query=*)
+            fzf_query="${1#*=}"
+            shift
+            ;;
+        --query)
+            if [[ $# -lt 2 ]]; then
+                printf 'nk: --query requires a value\n' >&2
+                exit 1
+            fi
+            fzf_query="$2"
+            shift 2
+            ;;
+        --best-match|--prevent-interpolation)
+            extra_navi_args+=("$1")
+            shift
+            ;;
+        --path=*)
+            custom_path="${1#*=}"
+            shift
+            ;;
+        --path)
+            if [[ $# -lt 2 ]]; then
+                printf 'nk: --path requires a value\n' >&2
+                exit 1
+            fi
+            custom_path="$2"
+            shift 2
+            ;;
+        --)
+            shift
+            fzf_query="$*"
+            break
+            ;;
+        *)
+            tags+=("$1")
+            shift
+            ;;
+    esac
+done
+
+self="$(realpath "$0" 2>/dev/null || printf '%s' "$0")"
+printf -v self_q '%q' "$self"
+
+preview_opts="--preview '${self_q} --preview render {}' --preview-window=down:45%:wrap:hidden --bind 'focus:transform:${self_q} --preview toggle {}' --bind '?:toggle-preview'"
+navi_args=(--print --fzf-overrides "$preview_opts")
+
+if [[ ${#extra_navi_args[@]} -gt 0 ]]; then
+    navi_args+=("${extra_navi_args[@]}")
+fi
+
+if [[ ${#tags[@]} -gt 0 ]]; then
+    IFS=,
+    navi_args+=(--tag-rules "${tags[*]}")
+    unset IFS
+fi
+
+if [[ -n "$fzf_query" ]]; then
+    navi_args+=(--query "$fzf_query")
+fi
+
+if [[ "$print_mode" -eq 1 ]]; then
+    navi "${navi_args[@]}" --path "${custom_path:-$CHEATS}"
+    exit $?
 fi
 
 case "$mode" in
     nc)
-        cmd=$(navi --print --path "$CHEATS:$CHEATS/commands" "$@") || exit
-        [[ -n "$cmd" ]] && eval "$cmd"
+        cmd=$(navi "${navi_args[@]}" --path "${custom_path:-$CHEATS:$CHEATS/commands}") || exit
+        if [[ -n "$cmd" ]]; then
+            cmd=$(rewrite_cat_for_tty "$cmd")
+            eval "$cmd"
+        fi
         ;;
 
     nn)
-        navi --print \
-            --path "$CHEATS:$CHEATS/playbooks:$CHEATS/concepts" \
-            "$@" | bat -l markdown --style=plain -p --pager=never
+        navi "${navi_args[@]}" \
+            --path "${custom_path:-$CHEATS:$CHEATS/playbooks:$CHEATS/concepts}" \
+            | render_md auto
+        ;;
+
+    ns)
+        raw=$(navi "${navi_args[@]}" --path "${custom_path:-$CHEATS:$CHEATS/snippets}") || exit
+        [[ -z "$raw" ]] && exit 0
+        if [[ "$raw" == *"<<'SNIP'"* ]]; then
+            text=$(printf '%s\n' "$raw" | strip_heredoc)
+        else
+            text="$raw"
+        fi
+        printf '%s' "$text" | copy_text
         ;;
 esac
 
