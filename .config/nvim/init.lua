@@ -2054,7 +2054,7 @@ local plugins = {
     end
   },
   {
-    "junegunn/gv.vim",
+    "huawenyu/gv.vim",
     enabled = cond({ "editor" }),
     cmd = "GV",
     dependencies = { "tpope/vim-fugitive" },
