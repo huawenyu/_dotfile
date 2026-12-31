@@ -2041,7 +2041,6 @@ local plugins = {
     -- cmd is still useful for commands not covered by keys
     cmd = { "Git", "Gstatus", "Gvdiff" },
     keys = {
-      { "<leader>gl", "<cmd>GV<cr>", desc = "Git Log side by side" },
       { "<leader>gd", "<cmd>Gvdiff<cr>", desc = "Git Diff review" },
       { "<leader>gD", "<cmd>DiffReview git show<cr>", desc = "[git] Git Diff review tabs *" },
       { "<leader>gb", "<cmd>Git blame<cr>", desc = "[git] Git Blame *" },
@@ -2061,6 +2060,16 @@ local plugins = {
     keys = {
       { "<leader>gl", "<cmd>GV<cr>", desc = "[git] Git Log side by side *" },
     },
+    opts = {
+      executables = { "git", "yadm", "yadme" },
+      cwd = {
+        yadm = { ".script/", "dotfiles/", ".bin/", ".local/", ".config/" },
+        yadme = { ".config/me-yadm", ".dotwiki", ".local", ".claude-share", ".agents" },
+      },
+    },
+    config = function(_, opts)
+      require("gv").setup(opts)
+    end,
   },
   {
     "huawenyu/diffview.nvim",
