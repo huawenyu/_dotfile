@@ -293,6 +293,8 @@ local plugins = {
       { ";q", desc = "SmartClose" },
       { "<leader>gg", mode = { "n", "v" }, desc = "[find] Search to-quickfix *" },
       { ";gg", mode = { "n", "v" }, desc = "[find] Search to-loclist *" },
+      { "<F2>", "<Cmd>Inspect<CR>", mode = { "n", "i" }, desc = "[misc] Inspect under cursor *" },
+      { "<leader>P", '"+p', mode = "n", desc = "[misc] Paste from clipboard" },
     },
     config = function()
       require("vimconfig").setup()
@@ -378,6 +380,39 @@ local plugins = {
         local cmd = grepper_cmd .. "Buffers -F -e " .. vim.fn.shellescape(text)
         vim.fn.feedkeys(":" .. cmd, "n")
       end, { silent = true, desc = "[find] Search to-loclist *" })
+
+      vim.keymap.set("n", "<leader>mi", function()
+        local lines = {
+          "=== Buffer ===",
+          "filetype:       " .. vim.bo.filetype,
+          "buftype:        " .. vim.bo.buftype,
+          "fileformat:     " .. vim.bo.fileformat,
+          "",
+          "=== Indentation ===",
+          "expandtab:      " .. tostring(vim.bo.expandtab),
+          "shiftwidth:     " .. vim.bo.shiftwidth,
+          "tabstop:        " .. vim.bo.tabstop,
+          "softtabstop:    " .. vim.bo.softtabstop,
+          "vartabstop:     " .. vim.bo.vartabstop,
+          "",
+          "=== Auto Indent ===",
+          "autoindent:     " .. tostring(vim.bo.autoindent),
+          "smartindent:    " .. tostring(vim.bo.smartindent),
+          "cindent:        " .. tostring(vim.bo.cindent),
+          "indentexpr:     " .. vim.bo.indentexpr,
+          "",
+          "=== Formatting ===",
+          "formatoptions:  " .. vim.bo.formatoptions,
+          "textwidth:      " .. vim.bo.textwidth,
+          "wrapmargin:     " .. vim.bo.wrapmargin,
+        }
+
+        vim.notify(table.concat(lines, "\n"), vim.log.levels.INFO, {
+          title = "Neovim Buffer Inspector",
+          timeout = 15000,
+        })
+      end, { desc = "[info] Show conf&info&indent *" })
+
     end,
   },
 
@@ -781,132 +816,153 @@ local plugins = {
   },
 
   -- Markdown
-  {
-    "preservim/vim-markdown",
-    lazy = false,
-    enabled = cond({ "editor", "markdown" }),
-    dependencies = { 'godlygeek/tabular' }, -- Required by vim-markdown
-    ft = { "markdown", "wiki" },
-    dependencies = { 
-      'godlygeek/tabular',
-    },
-    init = function()
-      -- Global colors for headers (Traditional look but colorful)
-      -- This defines the text color for # H1, ## H2, etc.
-      vim.api.nvim_set_hl(0, 'RenderMarkdownH1', { fg = '#ff5555', bold = true }) -- Red
-      vim.api.nvim_set_hl(0, 'RenderMarkdownH2', { fg = '#50fa7b', bold = true }) -- Green
-      vim.api.nvim_set_hl(0, 'RenderMarkdownH3', { fg = '#f1fa8c', bold = true }) -- Yellow
-      vim.api.nvim_set_hl(0, 'RenderMarkdownH4', { fg = '#bd93f9', bold = true }) -- Purple
-
-      -- Disable the old plugin's "ugly" folding and conceal
-      vim.g.vim_markdown_folding_disabled = 1
-      vim.g.vim_markdown_conceal = 0
-      vim.g.vim_markdown_toc_autofit = 1
-      vim.g.vim_markdown_strikethrough = 1
-      vim.g.vim_markdown_frontmatter = 1
-      vim.g.vim_markdown_json_frontmatter = 1
-      -- Lists & Indentation
-      vim.g.vim_markdown_new_list_item_indent = 2
-
-      -- Fenced Languages (C, Shell, Java, etc.)
-      vim.g.vim_markdown_fenced_languages = {
-        'c', 'sh', 'java', 'cs', 'cpp', 'vim',
-        'dosini', 'rust'
-      }
-      -- Apply to the general markdown variable as well
-      vim.g.markdown_fenced_languages = vim.g.vim_markdown_fenced_languages
-    end,
-    config = function()
-    end
-  },
   -- { "OXY2DEV/markview.nvim", lazy = false, enabled = cond({ "editor", "markdown" }), ft = "markdown" },
+
   {
     'MeanderingProgrammer/render-markdown.nvim',
     enabled = cond({ "editor", "markdown" }),
     dependencies = {
       'nvim-treesitter/nvim-treesitter',
-      'nvim-tree/nvim-web-devicons' -- or 'mini.icons'
+      'nvim-tree/nvim-web-devicons', -- or 'mini.icons'
     },
     ---@module 'render-markdown'
     ---@type render.md.UserConfig
     opts = {
       enabled = true,
-
       file_types = { "markdown", "vimwiki" },
+
+      -- rendered in normal, command and terminal; raw in insert and visual
+      render_modes = { "n", "c", "t" },
+
+      -- never reveal raw text just because the cursor is there
+      anti_conceal = { enabled = false },
+
       heading = {
         enabled = true,
         sign = false,
-        icons = {},
+        position = "overlay",  -- icon sits over the #, so text stays put
+        -- bars get thinner as the level gets deeper
+        icons = { "█ ", "▊ ", "▌ ", "▍ ", "▎ ", "▏ " },  -- H1 to H6
         width = "full",
         left_pad = 0,
         right_pad = 0,
-
-        -- important:
-        backgrounds = false,
+        backgrounds = {},                -- important: no colored bars
+        border = { false, false, false },  -- lines for H1 and H2 only
+        above = " ",                     -- nothing visible above
+        below = " ",                     -- nothing visible below, or "_" for underline
       },
 
       code = {
         enabled = true,
-        style = "normal",
-        width = "none",
+        style = "normal",      -- "full" also shows language icon and name
+        width = "full",
+        left_pad = 0,          -- no shift between normal and insert
+        right_pad = 0,
+        border = "thin",       -- keeps the ``` rows
+      },
+
+      bullet = {
+        enabled = true,
+        icons = { "●", "○", "◆", "◇" }, -- level 1 to 4, bolder than before
         left_pad = 0,
         right_pad = 0,
       },
 
-      -- keep terminal clean
-      render_modes = { "n", "c", "t" },
-
-      bullet = {
-        enabled = true,
-        icons = { "•", "◦", "▪" },
-      },
-
       checkbox = {
         enabled = true,
-        unchecked = {
-          icon = "☐",
-        },
-        checked = {
-          icon = "☑",
-        },
+        bullet = false,              -- box only, no bullet in front
+        left_pad = 0,
+        right_pad = 1,
+        unchecked = { icon = "☐ " },
+        checked   = { icon = "☑ " },
       },
 
-      quote = {
-        enabled = false,
-      },
+      dash = { enabled = true }, -- --- becomes a clean line
 
       pipe_table = {
         enabled = true,
+        render_modes = { "n", "c", "t", "i" }, -- Override: keep headings rendered in Insert mode
         preset = "round",
+        style = "full",        -- includes top and bottom borders
+        cell = "padded",       -- was "raw"; this is the default
+        border_enabled = true,
       },
 
-      link = {
-        enabled = false,
-      },
-
-      sign = {
-        enabled = false,
-      },
+      quote = { enabled = false },
+      link  = { enabled = false },
+      sign  = { enabled = false },
 
       win_options = {
-        conceallevel = {
-          default = 2,
-        },
-        concealcursor = {
-          default = "",
-        },
+        conceallevel  = { default = 2, rendered = 2 },
+        concealcursor = { default = "", rendered = "nc" },     -- stay hidden under the cursor
       },
     },
 
-
     ft = { "markdown", "vimwiki" }, -- Lazy load on these filetypes
     config = function(_, opts)
-      require('render-markdown').setup(opts)
+      -- Dark-mode editorial palette: balanced luminance to avoid halation
+      local heading_fg = {
+        "#f2c97d", -- H1: warm amber-gold (nod to your original)
+        "#7aa2f7", -- H2: cornflower blue
+        "#73daca", -- H3: muted teal-mint
+        "#e0af68", -- H4: ochre / sand
+        "#bb9af7", -- H5: soft iris (restrained)
+        "#9aa5ce", -- H6: cool slate-lavender
+      }
 
-      -- Required for the icons/styling to "render" properly
-      vim.opt.conceallevel = 2
+      local function apply_highlights()
+        -- Pull current Normal bg so table fills adapt if you switch themes
+        local normal_hl = vim.api.nvim_get_hl(0, { name = "Normal", link = false })
+        local base_bg = normal_hl.bg and string.format("#%06x", normal_hl.bg) or "#16161e"
+
+        for level, color in ipairs(heading_fg) do
+          local style = { fg = color, bold = level <= 3 }
+          vim.api.nvim_set_hl(0, "RenderMarkdownH" .. level, style)
+          vim.api.nvim_set_hl(0, "@markup.heading." .. level .. ".markdown", style)
+          -- Keep heading icons/borders matched to level without heavy block fills
+          vim.api.nvim_set_hl(0, "RenderMarkdownH" .. level .. "Bg", { fg = color, bg = "NONE" })
+        end
+
+        -- Lists & checkboxes: low-glare markers so prose stays primary
+        vim.api.nvim_set_hl(0, "RenderMarkdownBullet",    { fg = "#565f89" })
+        vim.api.nvim_set_hl(0, "RenderMarkdownUnchecked", { fg = "#6f7796" })
+        vim.api.nvim_set_hl(0, "RenderMarkdownChecked",   { fg = "#73daca", bold = true })
+
+        -- Dividers & tables: quiet framing
+        vim.api.nvim_set_hl(0, "RenderMarkdownDash",      { fg = "#3b4261" })
+        vim.api.nvim_set_hl(0, "RenderMarkdownTableHead", { fg = "#7aa2f7", bold = true })
+        vim.api.nvim_set_hl(0, "RenderMarkdownTableRow",  { fg = "#c0caf5" })
+        vim.api.nvim_set_hl(0, "RenderMarkdownTableFill", { fg = "#3b4261", bg = base_bg })
+      end
+
+      require("render-markdown").setup(opts)
+      apply_highlights()
+      vim.api.nvim_create_autocmd("ColorScheme", { callback = apply_highlights })
+    end,
+
+  },
+
+  {
+    "bullets-vim/bullets.vim",
+    ft = { "markdown", "text", "gitcommit" },
+    -- these must be set before the plugin loads, so use init, not opts
+    init = function()
+      vim.g.bullets_enabled_file_types = { "markdown", "text", "gitcommit" }
+
+      -- Enter on an empty bullet ends the list
+      vim.g.bullets_delete_last_bullet_if_empty = 1
+
+      -- keep ordered lists numbered correctly
+      vim.g.bullets_renumber_on_change = 1
+
+      -- checkbox states: [ ] and [x], to match render-markdown
+      vim.g.bullets_checkbox_markers = " x"
+
+      -- marker used at each indent level (no Roman numerals or letters)
+      vim.g.bullets_outline_levels = { "num", "std-", "std*", "std+" }
     end,
   },
+
   {
     "ibhagwan/fzf-lua",
     lazy = false,
