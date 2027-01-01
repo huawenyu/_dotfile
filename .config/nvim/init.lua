@@ -877,7 +877,7 @@ local plugins = {
         checked   = { icon = "☑ " },
       },
 
-      dash = { enabled = true }, -- --- becomes a clean line
+      dash = { enabled = false }, -- --- becomes a clean line
 
       pipe_table = {
         enabled = true,

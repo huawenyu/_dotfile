@@ -127,25 +127,25 @@ description = "Worktree: merge"
 key = "prefix+e"
 type = "plugin_action"
 command = "herdr-nvim.popup"
-description = "Vim: Neovim popup"
+description = "View-popup: scroll buffer by Vim"
 
 [[keys.command]]
 key = "prefix+f"
 type = "plugin_action"
 command = "herdr-nvim.pick-file-popup"
-description = "Vim: Open file in popup"
+description = "View-popup: fzf a files and view by Vim"
 
 [[keys.command]]
 key = "prefix+shift+f"
 type = "plugin_action"
 command = "herdr-nvim.pick-path"
-description = "insert path from tab panes"
+description = "Insert Selected: fzf <paths> (from tab:panes)"
 
 [[keys.command]]
 key = "prefix+Ctrl+g"
 type = "plugin_action"
 command = "herdr-nvim.shell-popup"
-description = "Shell: Run popup script"
+description = "Insert Selected: navi <words>"
 
 # End-of herdr-nvim
 
@@ -158,8 +158,15 @@ snippet="$(navi --print --query='^Snippet,')" || exit
 [ -n "$snippet" ] || exit
 herdr pane send-text "$HERDR_ACTIVE_PANE_ID" "$snippet"
 '''
-description = "navi: insert snippet"
+description = "Insert Selected: navi <snippet>"
 width = "80%"
 height = "70%"
 
+[[keys.command]]
+key = "prefix+space"
+type = "popup"                 # the only route with a real interactive TTY
+command = "sh ~/.config/herdr/plugins/config/cowboyvang.which-key/launch.sh"
+description = "which-key: show prefix bindings"
+width = "78%"
+height = "62%"
 
